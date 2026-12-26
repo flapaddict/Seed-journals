@@ -5,9 +5,13 @@ const $ = id => document.getElementById(id);
 
 // ---------- storage ----------
 const db = await new Promise((res, rej) => {
-  const r = indexedDB.open('seed-journals', 1);
-  r.onupgradeneeded = () => r.result.createObjectStore('kv');
-  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  const r = indexedDB.open('seed-journals', 2);
+  r.onupgradeneeded = () => {
+    for (const name of ['kv', 'images']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name);
+  };
+  r.onblocked = () => { document.getElementById('view').textContent = 'Close other Journals tabs or windows, then reload.'; };
+  r.onsuccess = () => { r.result.onversionchange = () => r.result.close(); res(r.result); };
+  r.onerror = () => rej(r.error);
 });
 const stored = await new Promise((res, rej) => {
   const r = db.transaction('kv').objectStore('kv').get('state');
@@ -15,7 +19,18 @@ const stored = await new Promise((res, rej) => {
 });
 let state = stored || c.emptyState();
 state.drafts ||= {};
-state.journals.forEach(j => { j.rules ||= []; });
+state.pending ||= {};
+state.journals.forEach(j => { j.rules ||= []; j.refs ||= []; j.appearance ||= ''; j.imageStyle ??= c.newJournal().imageStyle; });
+
+// Pictures are kept apart from the text, which is rewritten on every keystroke.
+const request = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+const imageStore = (mode = 'readonly') => db.transaction('images', mode).objectStore('images');
+const getImage = id => request(imageStore().get(id));
+const putImage = (id, pic) => request(imageStore('readwrite').put(pic, id));
+async function cleanImages() {
+  const used = c.usedImages(state);
+  for (const id of await request(imageStore().getAllKeys())) if (!used.has(id)) await request(imageStore('readwrite').delete(id));
+}
 function save() {
   const tx = db.transaction('kv', 'readwrite');
   tx.objectStore('kv').put(state, 'state');
@@ -23,6 +38,7 @@ function save() {
 }
 let settings = {};
 try { settings = JSON.parse(localStorage.getItem('seed-journals') || '{}'); } catch {}
+settings.image ??= 'qwen/qwen-image-3';
 navigator.storage?.persist?.().catch(() => {});
 
 const journal = id => state.journals.find(j => j.id === id);
@@ -43,6 +59,15 @@ function h(tag, props = {}, ...kids) {
 const button = (label, onclick, cls = '') => h('button', { type: 'button', className: cls, onclick }, label);
 const row = (...b) => h('div', { className: 'row' }, ...b);
 function field(label, el) { el.id ||= 'f' + c.uid(); return [h('label', { htmlFor: el.id }, label), el]; }
+function picture(id) {
+  const img = h('img', { className: 'picture', alt: 'Picture for this entry' });
+  getImage(id).then(p => {
+    if (!p) return img.replaceWith(h('p', { className: 'mut' }, 'This picture is not on this device.'));
+    img.src = URL.createObjectURL(new Blob([p.bytes], { type: p.type }));
+    img.onload = () => URL.revokeObjectURL(img.src);
+  });
+  return img;
+}
 const input = (value, props = {}) => h('input', { value, ...props });
 const area = (value, props = {}) => h('textarea', { value, ...props });
 
@@ -190,6 +215,67 @@ async function makeNotes(id) {
   } catch { toast('Kept, but its notes failed. Open the entry to retry.'); }
 }
 
+// ---------- pictures ----------
+async function makePicture(id, change = '') {
+  const e = entry(id), j = journal(e.journal);
+  await busy('Describing the scene…', async signal => {
+    if (!settings.image) throw new Error('Add an image model in Settings first.');
+    const refs = [];
+    for (const r of c.liveRefs(j).slice(0, 3)) {
+      const p = await getImage(r.image);
+      if (p) refs.push({ ...r, pic: p });
+    }
+    const reply = c.parseJson(await chat(c.picturePrompt(j, e, refs, change), { helper: true, signal }));
+    if (reply.ok === false || !reply.description) throw new Error('No picture can be made for this entry.');
+    const prompt = c.imageRequest(j, String(reply.description), refs);
+    $('busytext').textContent = 'Painting… this can take a minute';
+    const dataUrl = p => new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result); f.readAsDataURL(new Blob([p.bytes], { type: p.type })); });
+    const input_references = await Promise.all(refs.map(async r => ({ type: 'image_url', image_url: { url: await dataUrl(r.pic) } })));
+    const response = await fetch(`${API}/images`, {
+      method: 'POST', signal,
+      headers: { Authorization: `Bearer ${settings.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: settings.image, prompt, aspect_ratio: '4:3', response_format: 'b64_json',
+        seed: Math.floor(Math.random() * 1e9), ...(refs.length && { input_references }) }),
+    });
+    const data = await response.json().catch(() => ({}));
+    const result = data.data?.[0];
+    if (!response.ok || !result?.b64_json) throw new Error(data.error?.message || `The image model returned no picture (${response.status}).`);
+    const image = c.uid();
+    await putImage(image, { bytes: Uint8Array.from(atob(result.b64_json), ch => ch.charCodeAt(0)), type: result.media_type || 'image/png' });
+    state.pending[id] = { image, prompt, change };
+    save(); render(); cleanImages();
+  });
+}
+
+function pictureSection(j, e) {
+  const p = state.pending[e.id];
+  if (p) {
+    const change = input(p.change, { placeholder: 'Optional: what to change', oninput: ev => { p.change = ev.target.value; save(); } });
+    return [picture(p.image),
+      row(button('Keep picture', () => {
+        const stamp = c.now();
+        Object.assign(e, { image: p.image, imageAt: stamp });
+        delete state.pending[e.id]; save(); render(); cleanImages();
+      }, 'pri'), button('Regenerate', () => makePicture(e.id, p.change.trim())),
+      button('Discard', () => { delete state.pending[e.id]; save(); render(); cleanImages(); })),
+      field('Note for the next try', change),
+      h('details', {}, h('summary', {}, 'See what was sent to the image model'), h('div', { className: 'card prose' }, p.prompt))];
+  }
+  if (!e.image) return row(button('Make a picture', () => makePicture(e.id)));
+  const ref = c.liveRefs(j).find(r => r.image === e.image);
+  const who = input(ref?.who || '', { placeholder: 'Tom, the man on the left' });
+  return [picture(e.image),
+    row(button('New picture', () => makePicture(e.id)),
+      button('Remove picture', () => { if (!confirm('Remove this picture?')) return; Object.assign(e, { image: '', imageAt: c.now() }); save(); render(); cleanImages(); })),
+    h('details', {}, h('summary', {}, ref ? 'Used as a reference picture' : 'Use as a reference for later pictures'),
+      field('Who is shown', who),
+      row(button('Save reference', () => {
+        if (!who.value.trim()) return toast('Say who is shown.');
+        if (!ref && c.liveRefs(j).length >= 3) return toast('Three references is the limit. Remove one under Edit journal.');
+        c.setRef(j, e.image, who.value); j.updated = c.now(); save(); render(); toast('Saved as a reference.');
+      })))];
+}
+
 // ---------- screens ----------
 screens.home = () => {
   const file = h('input', { type: 'file', accept: '.zip', hidden: true, onchange: ev => importFile(ev.target.files[0]) });
@@ -208,14 +294,18 @@ screens.settings = () => {
   const model = input(settings.model || '', { autocomplete: 'off' }); model.setAttribute('list', 'models');
   const helper = input(settings.helper || '', { autocomplete: 'off' }); helper.setAttribute('list', 'models');
   fetch(`${API}/models`).then(r => r.json()).then(j => list.append(...j.data.map(m => h('option', { value: m.id })))).catch(() => {});
+  const imageList = h('datalist', { id: 'imagemodels' });
+  const image = input(settings.image ?? 'qwen/qwen-image-3', { autocomplete: 'off' }); image.setAttribute('list', 'imagemodels');
+  fetch(`${API}/images/models`).then(r => r.json()).then(j => imageList.append(...j.data.map(m => h('option', { value: m.id })))).catch(() => {});
   show('Settings',
     field('OpenRouter API key (stored only in this browser)', key),
     field('Writing model', model),
     field('Helper model for timing, notes and themes (optional)', helper),
     h('small', { className: 'mut' }, 'A mainstream model is often better at the helper jobs. Blank means use the writing model.'),
+    field('Image model (optional)', image), imageList,
     list,
     row(button('Save', () => {
-      settings = { key: key.value.trim(), model: model.value.trim(), helper: helper.value.trim() };
+      settings = { key: key.value.trim(), model: model.value.trim(), helper: helper.value.trim(), image: image.value.trim() };
       try { localStorage.setItem('seed-journals', JSON.stringify(settings)); toast('Saved.'); history.back(); }
       catch { toast('Could not save settings.'); }
     }, 'pri')));
@@ -226,18 +316,23 @@ screens.edit = id => {
   const title = input(j.title);
   const premise = area(j.premise, { placeholder: 'A middle-aged man leaves his job, goes to Europe and meets a group of adventurous artists.' });
   const characters = area(j.characters), style = area(j.style);
+  const appearance = area(j.appearance, { placeholder: 'Tom: 52, tall, grey beard, round glasses, linen shirts.' });
+  const imageStyle = input(j.imageStyle);
   const themes = input('', { placeholder: 'carpe diem, mountain climbing, bowties' });
   const words = input(j.words, { type: 'number', min: 300, max: 1000, step: 50 });
   const mode = h('select', {}, h('option', { value: 'story' }, 'Story: entries have a place in time'), h('option', { value: 'episodic' }, 'Episodic: like a sitcom'));
   mode.value = j.mode;
   show(id ? 'Edit journal' : 'New journal',
     field('Title', title), field('Premise', premise), field('Recurring characters', characters),
-    field('Voice and style', style), field('Add themes (comma separated)', themes),
+    field('Voice and style', style),
+    field('For pictures: what the characters look like', appearance), field('For pictures: art style', imageStyle),
+    c.liveRefs(j).map(r => h('div', { className: 'card' }, picture(r.image), h('small', {}, `Reference: ${r.who}`),
+      row(button('Remove reference', () => { c.setRef(j, r.image, r.who, true); j.updated = c.now(); save(); render(); cleanImages(); })))), field('Add themes (comma separated)', themes),
     field('Words per entry', words), field('Type', mode),
     row(button('Save journal', () => {
       if (!title.value.trim() || !premise.value.trim()) return toast('A title and a premise are needed.');
       Object.assign(j, { title: title.value.trim(), premise: premise.value.trim(), characters: characters.value.trim(),
-        style: style.value.trim(), words: Math.min(1000, Math.max(300, +words.value || 600)), mode: mode.value, updated: c.now() });
+        style: style.value.trim(), appearance: appearance.value.trim(), imageStyle: imageStyle.value.trim(), words: Math.min(1000, Math.max(300, +words.value || 600)), mode: mode.value, updated: c.now() });
       themes.value.split(',').forEach(t => c.setTheme(j, t, 'yes'));
       if (!id) state.journals.push(j);
       save();
@@ -252,7 +347,7 @@ screens.edit = id => {
       state.entries = state.entries.filter(e => e.journal !== id);
       state.journals = state.journals.filter(x => x.id !== id);
       delete state.drafts[id];
-      save(); stack = [['home']]; render();
+      save(); cleanImages(); stack = [['home']]; render();
     })));
 };
 
@@ -308,7 +403,7 @@ screens.journal = jid => {
     order.map((e, i) => h('div', { className: 'entry' },
       h('button', { className: 'card', onclick: () => go('entry', e.id) },
         h('strong', {}, (looped.has(e.id) ? '⚠ ' : '') + e.title),
-        h('small', {}, e.synopsis || e.text.slice(0, 110) + '…')),
+        h('small', {}, (e.image ? '🖼 ' : '') + (e.synopsis || e.text.slice(0, 110) + '…'))),
       j.mode === 'story' && h('div', { className: 'moves' },
         h('button', { onclick: () => move(i, -1), disabled: i === 0, ariaLabel: 'Move earlier' }, '↑'),
         h('button', { onclick: () => move(i, 1), disabled: i === order.length - 1, ariaLabel: 'Move later' }, '↓')))),
@@ -326,6 +421,7 @@ screens.entry = id => {
   const title = input(e.title), text = area(e.text, { rows: 12 }), synopsis = area(e.synopsis), changes = area(e.changes);
   show(e.title,
     h('div', { className: 'prose' }, e.text),
+    pictureSection(j, e),
     row(button('Precede', guard('precede')), button('Continue', guard('continue'), 'pri'), button('Save rules and themes', () => suggest(j, e))),
     j.mode === 'story' && h('details', {}, h('summary', {}, 'Timing'), rulePicker(j, rules, id),
       row(button('Save timing', () => {
@@ -343,7 +439,7 @@ screens.entry = id => {
         Object.assign(e, { title: title.value.trim() || 'Untitled entry', text: text.value, synopsis: synopsis.value.trim(), changes: changes.value.trim(), updated: c.now() });
         save(); render(); toast('Saved.');
       }), button('Remake notes', async () => { await busy('Making notes…', () => makeNotes(id)); render(); }))),
-    row(button('Delete entry', () => { if (confirm('Delete this entry?')) { c.removeEntry(state, id); save(); history.back(); } })));
+    row(button('Delete entry', () => { if (confirm('Delete this entry?')) { c.removeEntry(state, id); delete state.pending[id]; save(); cleanImages(); history.back(); } })));
 };
 
 function ruleFields(value) {
@@ -424,22 +520,26 @@ screens.review = (jid, queue, sourceId) => {
 };
 
 // ---------- export / import ----------
-function exportAll() {
+async function exportAll() {
   if (!state.journals.length) return toast('Nothing to export yet.');
-  const url = URL.createObjectURL(new Blob([c.zip(c.toFiles(state))], { type: 'application/zip' }));
+  const images = new Map();
+  for (const id of c.usedImages(state)) { const p = await getImage(id); if (p) images.set(id, p); }
+  const url = URL.createObjectURL(new Blob([c.zip(c.toFiles(state, images))], { type: 'application/zip' }));
   h('a', { href: url, download: `journals-${new Date().toLocaleDateString('en-CA')}.zip` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 async function importFile(file) {
   if (!file) return;
   try {
-    const incoming = c.fromFiles(await c.unzip(new Uint8Array(await file.arrayBuffer())));
-    const { state: merged, count } = c.merge(state, incoming);
-    state = { ...merged, drafts: state.drafts };
-    save(); render();
+    const files = await c.unzip(new Uint8Array(await file.arrayBuffer()));
+    const { state: merged, count } = c.merge(state, c.fromFiles(files));
+    for (const { id, bytes, type } of c.imagesFrom(files)) await putImage(id, { bytes, type });
+    state = { ...merged, drafts: state.drafts, pending: state.pending };
+    save(); render(); cleanImages();
     toast(`Imported: ${count.added} new, ${count.updated} updated, ${count.removed} removed.`);
   } catch (e) { toast(`Import failed: ${e.message}`); }
 }
 
+cleanImages();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();

@@ -7,11 +7,11 @@ export const now = () => new Date().toISOString();
 export const emptyState = () => ({ journals: [], entries: [], deleted: {} });
 
 export function newJournal(fields = {}) {
-  return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600,
+  return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600, appearance: '', imageStyle: 'Painterly illustration, natural light.', refs: [],
     mode: 'story', themes: [], rules: [], order: [], orderUpdated: '', updated: now(), ...fields };
 }
 export function newEntry(journalId, fields = {}) {
-  return { id: uid(), journal: journalId, title: '', text: '', seed: '', synopsis: '', changes: '',
+  return { id: uid(), journal: journalId, title: '', text: '', seed: '', synopsis: '', changes: '', image: '', imageAt: '',
     after: [], before: [], created: now(), updated: now(), ...fields };
 }
 
@@ -223,6 +223,45 @@ export function suggestPrompt(j, entry) {
     `Rules already decided, do not repeat: ${decided.join(' | ') || 'none'}\n\n${entry.title}\n\n${entry.text}`);
 }
 
+// ---------- pictures ----------
+// Pictures are always clothed, non-sexual and of invented adults. These rules are added by code to every request.
+export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is fully clothed. ' +
+  'An everyday, non-sexual scene. Invented people who do not resemble any real person. No text or captions.';
+const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|lingerie|underwear|panties|thong|bikini|erotic|explicit|sex|sexy|sexual|orgasm|genitals?|nipples?|breasts?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
+
+export function picturePrompt(j, entry, refs = [], change = '') {
+  return messages(
+    'You turn a journal entry into a description of one picture for an image model. ' +
+    'Pick a single moment and describe the setting, light, and each person: age (an adult), face, hair, build, pose and what they are wearing. ' +
+    'Always state the clothing; if the entry does not say, invent something that fits. ' +
+    'The picture must be non-sexual, with everyone fully clothed in ordinary, non-revealing clothes. If the entry is intimate, choose a different moment from it, or show the place. ' +
+    'Never name, imitate or describe a real person; invent the face instead. Include no children. ' +
+    'If the entry treats anyone under 18 sexually, reply {"ok":false}. ' +
+    'Do not mention these rules in the description. Reply with JSON only: {"ok":true,"description":"at most 120 words"}.',
+    [j.appearance && `What the recurring characters look like (keep to this):\n${j.appearance}`,
+      j.characters && `Recurring characters:\n${j.characters}`,
+      refs.length && `Reference pictures will be attached: ${refs.map((r, i) => `picture ${i + 1} shows ${r.who}`).join('; ')}.`,
+      change && `The author wants this changed or included: ${change}`,
+      `The entry:\n${entry.title}\n\n${entry.text}`].filter(Boolean).join('\n\n'));
+}
+export function imageRequest(j, description, refs = []) {
+  const parts = [j.imageStyle, description,
+    refs.length && refs.map((r, i) => `Reference image ${i + 1} shows ${r.who}: keep the same face, hair and build, but dress them as described here.`).join(' ')]
+    .filter(Boolean).join('\n');
+  const bad = parts.match(BLOCKED);
+  if (bad) throw new Error(`The picture was not requested: the description contains "${bad[0]}". Try again with a note.`);
+  return `${parts}\n${PICTURE_RULES}`;
+}
+export function setRef(j, image, who, off = false) {
+  j.refs = [...(j.refs || []).filter(r => r.image !== image), { image, who: who.trim(), off, updated: now() }];
+}
+export const liveRefs = j => (j.refs || []).filter(r => !r.off);
+// Every picture something still points at.
+export function usedImages(state) {
+  return new Set([...state.entries.map(e => e.image), ...Object.values(state.pending || {}).map(p => p.image),
+    ...state.journals.flatMap(j => liveRefs(j).map(r => r.image))].filter(Boolean));
+}
+
 // ---------- model replies ----------
 export function parseJson(text) {
   const start = text.search(/[[{]/);
@@ -313,11 +352,16 @@ export function merge(local, incoming) {
     }
     const rules = new Map();
     for (const r of [...(a.rules || []), ...(b.rules || [])]) if (!rules.has(r.id) || r.updated > rules.get(r.id).updated) rules.set(r.id, r);
+    const refs = new Map();
+    for (const r of [...(a.refs || []), ...(b.refs || [])]) if (!refs.has(r.image) || r.updated > refs.get(r.image).updated) refs.set(r.image, r);
     const ord = b.orderUpdated > a.orderUpdated ? b : a;
-    return { ...newer(a, b), rules: [...rules.values()], themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
+    return { ...newer(a, b), refs: [...refs.values()], rules: [...rules.values()], themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
   });
   const ids = new Set(journals.map(j => j.id));
-  const entries = combine(local.entries, incoming.entries, newer).filter(e => ids.has(e.journal));
+  const entries = combine(local.entries, incoming.entries, (a, b) => {
+    const pic = (b.imageAt || '') > (a.imageAt || '') ? b : a;
+    return { ...newer(a, b), image: pic.image || '', imageAt: pic.imageAt || '' };
+  }).filter(e => ids.has(e.journal));
   return { state: { journals, entries, deleted }, count };
 }
 
@@ -335,7 +379,14 @@ function readFront(md) {
 }
 const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
 
-export function toFiles(state) {
+const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+export const imagesFrom = files => Object.entries(files).flatMap(([name, bytes]) => {
+  const m = name.match(/images\/([a-z0-9]+)\.(png|jpg|webp)$/);
+  return m ? [{ id: m[1], bytes, type: Object.keys(EXT).find(t => EXT[t] === m[2]) }] : [];
+});
+
+// images: Map of id -> { bytes, type }
+export function toFiles(state, images = new Map()) {
   const files = { 'deleted.json': JSON.stringify(state.deleted) };
   for (const j of state.journals) {
     const dir = `${slug(j.title)}-${j.id}`;
@@ -344,6 +395,10 @@ export function toFiles(state) {
     for (const e of state.entries.filter(x => x.journal === j.id)) {
       const { text, ...m } = e;
       files[`${dir}/${slug(e.title)}-${e.id}.md`] = `${front(m)}\n${text}\n`;
+    }
+    for (const id of usedImages({ journals: [j], entries: state.entries.filter(x => x.journal === j.id) })) {
+      const pic = images.get(id);
+      if (pic) files[`${dir}/images/${id}.${EXT[pic.type] || 'png'}`] = pic.bytes;
     }
   }
   return files;
@@ -377,7 +432,7 @@ export function zip(files) {
   };
   const DATE = 0x21; // 1980-01-01; real times are kept in the file headers
   for (const [name, content] of Object.entries(files)) {
-    const n = enc.encode(name), d = enc.encode(content), c = crc32(d);
+    const n = enc.encode(name), d = typeof content === 'string' ? enc.encode(content) : content, c = crc32(d);
     const local = rec(30, [[0, 0x04034b50], [4, 20, 2], [6, 0x800, 2], [12, DATE, 2], [14, c], [18, d.length], [22, d.length], [26, n.length, 2]]);
     dir.push(rec(46, [[0, 0x02014b50], [4, 20, 2], [6, 20, 2], [8, 0x800, 2], [14, DATE, 2], [16, c], [20, d.length], [24, d.length], [28, n.length, 2], [42, offset]]), n);
     parts.push(local, n, d);
@@ -407,7 +462,7 @@ export async function unzip(bytes) {
     let data = bytes.subarray(start, start + csize);
     if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
     else if (method !== 0) throw new Error('Unsupported zip compression.');
-    if (!name.endsWith('/')) files[name] = dec.decode(data);
+    if (!name.endsWith('/')) files[name] = /\.(md|json)$/.test(name) ? dec.decode(data) : data.slice();
     at += 46 + nlen + skip;
   }
   return files;

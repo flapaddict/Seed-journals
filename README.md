@@ -19,12 +19,18 @@ Rules that one character sets for another, with exact wording and an optional co
 finds them in an entry; every field can be edited before saving. In a story journal a rule starts at the entry it
 came from, so entries placed earlier are told it does not exist yet. Manage them under "Rules and themes".
 
+## Pictures
+Open a kept entry and tap "Make a picture". The helper model describes one moment, including clothing, and the image
+model paints it. Keep, regenerate (with an optional note) or discard. A kept picture can be a reference for later
+ones (up to three per journal). Pictures are always clothed, non-sexual and of invented adults; the app adds that
+to every image request. They are included in Export.
+
 ## Laptop and phone
 Each device keeps its own copy. Export on one, move the zip across (Drive, email, cable) and Import on the other.
 Import merges: new items are added, the newer version of an edited entry wins, and deletions carry over.
 If the same entry was edited on both devices, only the newer edit is kept. Device clocks decide which is newer.
 
-The zip holds one markdown file per entry. It never contains your key. Export now and then as a backup.
+The zip holds one markdown file per entry, plus the pictures. It never contains your key. Export now and then as a backup.
 
 ## What is sent
 Every request includes "All characters described are over 18 years old." A new entry also gets the premise,

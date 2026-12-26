@@ -91,3 +91,21 @@ test('suggestions skip what is decided; rules merge between devices', () => {
   const wrap = x => ({ journals: [x], entries: [], deleted: {} });
   assert.equal(c.merge(wrap(a), wrap(b)).state.journals[0].rules.length, 2);
 });
+test('picture requests always carry the rules and refuse unsafe descriptions', () => {
+  const jr = c.newJournal({ premise: 'p' });
+  const prompt = c.imageRequest(jr, 'Tom, 52, in a linen shirt at a cafe.', [{ who: 'Tom' }]);
+  assert.ok(prompt.endsWith(c.PICTURE_RULES) && prompt.includes('Reference image 1 shows Tom'));
+  for (const d of ['a nude man', 'a woman in lingerie', 'two teenagers']) assert.throws(() => c.imageRequest(jr, d), /not requested/);
+  assert.ok(c.picturePrompt(jr, E('a'))[0].content.includes(c.AGE_LINE));
+});
+test('pictures and references survive export, import and merge', async () => {
+  const jr = c.newJournal({ premise: 'p' });
+  c.setRef(jr, 'img2', 'Tom');
+  const s = { journals: [jr], entries: [E('a', { journal: jr.id, image: 'img1', imageAt: '2026-01-02' })], deleted: {} };
+  const pic = n => ({ bytes: new Uint8Array([137, 80, 0, 255, n]), type: 'image/png' });
+  const files = await c.unzip(c.zip(c.toFiles(s, new Map([['img1', pic(1)], ['img2', pic(2)]]))));
+  assert.deepEqual(c.imagesFrom(files).map(p => [p.id, [...p.bytes], p.type]).sort(), [['img1', [...pic(1).bytes], 'image/png'], ['img2', [...pic(2).bytes], 'image/png']]);
+  assert.deepEqual(c.fromFiles(files), s);
+  const laterText = structuredClone(s); Object.assign(laterText.entries[0], { image: '', imageAt: '', updated: '2999-01-01' });
+  assert.equal(c.merge(s, laterText).state.entries[0].image, 'img1');
+});
