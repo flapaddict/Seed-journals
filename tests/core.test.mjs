@@ -95,7 +95,7 @@ test('picture requests always carry the rules and refuse unsafe descriptions', (
   const jr = c.newJournal({ premise: 'p' });
   const prompt = c.imageRequest(jr, 'Tom, 52, in a linen shirt at a cafe.', [{ who: 'Tom' }]);
   assert.ok(prompt.endsWith(c.PICTURE_RULES) && prompt.includes('Reference image 1 shows Tom'));
-  for (const d of ['a nude man', 'a woman in lingerie', 'two teenagers']) assert.throws(() => c.imageRequest(jr, d), /not requested/);
+  for (const d of ['a nude man', 'a topless woman', 'two teenagers']) assert.throws(() => c.imageRequest(jr, d), /not requested/);
   assert.ok(c.picturePrompt(jr, E('a'))[0].content.includes(c.AGE_LINE));
 });
 test('pictures and references survive export, import and merge', async () => {
@@ -112,4 +112,8 @@ test('pictures and references survive export, import and merge', async () => {
 test('swimwear is allowed in pictures', () => {
   const jr = c.newJournal({ premise: 'p' });
   assert.ok(c.imageRequest(jr, 'A woman of 30 in a bikini and a man in swim trunks on a beach.').includes('bikini'));
+});
+test('date-night clothing and tension are not blocked', () => {
+  const jr = c.newJournal({ premise: 'p' });
+  c.imageRequest(jr, 'Two adults on a date, sexual tension, a sexy dress with stockings, a tank top showing a bra strap, lace lingerie trim, chicken breasts on the table.');
 });

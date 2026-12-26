@@ -22,7 +22,7 @@ came from, so entries placed earlier are told it does not exist yet. Manage them
 ## Pictures
 Open a kept entry and tap "Make a picture". The helper model describes one moment, including clothing, and the image
 model paints it. Keep, regenerate (with an optional note) or discard. A kept picture can be a reference for later
-ones (up to three per journal). Costumes and odd scenes are fine. Pictures are never nude or sexual, and show only invented adults. They are included in Export.
+ones (up to three per journal). Costumes and odd scenes are fine. Sexy outfits and romantic tension are fine; nudity and sex acts are not. Only invented adults are shown. They are included in Export.
 
 ## Laptop and phone
 Each device keeps its own copy. Export on one, move the zip across (Drive, email, cable) and Import on the other.
