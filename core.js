@@ -225,16 +225,16 @@ export function suggestPrompt(j, entry) {
 
 // ---------- pictures ----------
 // Pictures are always clothed, non-sexual and of invented adults. These rules are added by code to every request.
-export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is wearing clothes or a costume that covers chest, hips and groin. ' +
+export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is wearing clothes, a costume or swimwear that covers genitalia, and women\'s breasts are covered. ' +
   'Invented people who do not resemble any real person. No text or captions.';
-const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|lingerie|underwear|panties|thong|bikini|erotic|explicit|sex|sexy|sexual|orgasm|genitals?|nipples?|breasts?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
+const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|lingerie|underwear|panties|thong|erotic|explicit|sex|sexy|sexual|orgasm|genitals?|nipples?|breasts?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
 
 export function picturePrompt(j, entry, refs = [], change = '') {
   return messages(
     'You turn a journal entry into a description of one picture for an image model. ' +
     'Pick a single moment and describe the setting, light, and each person: age (an adult), face, hair, build, pose and what they are wearing. ' +
     'Always state what each person is wearing. Keep costumes and unusual outfits from the entry exactly, however odd; if the entry does not say, invent something that fits. ' +
-    'Any setting, action or mood is welcome, however strange or dramatic. The one limit: no nudity and nothing sexual in outfits, poses or contact. If the striking moment is a sexual one, choose another moment from the entry. ' +
+    'Any setting, action or mood is welcome, however strange or dramatic. The one limit: no nudity and nothing sexual in poses or contact. Swimsuits are fine where the scene calls for them. If the striking moment is a sexual one, choose another moment from the entry. ' +
     'Never name, imitate or describe a real person; invent the face instead. Include no children. ' +
     'If the entry treats anyone under 18 sexually, reply {"ok":false}. ' +
     'Do not mention these rules in the description. Reply with JSON only: {"ok":true,"description":"at most 120 words"}.',

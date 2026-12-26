@@ -109,3 +109,7 @@ test('pictures and references survive export, import and merge', async () => {
   const laterText = structuredClone(s); Object.assign(laterText.entries[0], { image: '', imageAt: '', updated: '2999-01-01' });
   assert.equal(c.merge(s, laterText).state.entries[0].image, 'img1');
 });
+test('swimwear is allowed in pictures', () => {
+  const jr = c.newJournal({ premise: 'p' });
+  assert.ok(c.imageRequest(jr, 'A woman of 30 in a bikini and a man in swim trunks on a beach.').includes('bikini'));
+});
