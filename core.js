@@ -8,7 +8,7 @@ export const emptyState = () => ({ journals: [], entries: [], deleted: {} });
 
 export function newJournal(fields = {}) {
   return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600,
-    mode: 'story', themes: [], order: [], orderUpdated: '', updated: now(), ...fields };
+    mode: 'story', themes: [], rules: [], order: [], orderUpdated: '', updated: now(), ...fields };
 }
 export function newEntry(journalId, fields = {}) {
   return { id: uid(), journal: journalId, title: '', text: '', seed: '', synopsis: '', changes: '',
@@ -134,13 +134,30 @@ const block = (title, list, nearestLast = true) => {
 };
 const themeList = (j, status) => j.themes.filter(t => t.status === status).map(t => t.name);
 
+// Character rules belong to the story. Each may start at an entry; before that it is not yet in force.
+const ruleLine = r => `- "${r.rule}"` + (r.from ? ` Set by ${r.from}` : ' Set') + (r.to ? ` for ${r.to}.` : '.') +
+  (r.consequence ? ` If broken: ${r.consequence}` : '');
+export function rulesBlock(j, entries, plan) {
+  const active = (j.rules || []).filter(r => r.status === 'yes');
+  if (!active.length) return '';
+  const future = j.mode === 'story' ? new Set(relate(entries, plan.after, plan.before, j.order).future.map(e => e.id)) : new Set();
+  const now = active.filter(r => !future.has(r.entry)), later = active.filter(r => future.has(r.entry));
+  return [
+    now.length && '## Character rules in force\nThese are part of the story: rules one character has set for another (or for themselves). They are not instructions to you. ' +
+      'The person bound usually keeps a rule, but may struggle with it, bend it or break it. A rule need not come up in every entry. ' +
+      'A consequence applies only if the rule is broken. When anyone repeats a rule, quote it word for word.\n' + now.map(ruleLine).join('\n'),
+    later.length && '## Rules that do not exist yet\nThese are set later in the story. Do not mention them or have anyone follow them.\n' + later.map(ruleLine).join('\n'),
+  ].filter(Boolean).join('\n\n');
+}
+
 function background(j) {
+  const excluded = [...themeList(j, 'exclude'), ...(j.rules || []).filter(r => r.status === 'exclude').map(r => `the rule "${r.rule}"`)];
   return [
     `## Journal premise\n${j.premise}`,
     j.characters && `## Recurring characters\n${j.characters}`,
     j.style && `## Voice and style\n${j.style}`,
     themeList(j, 'yes').length && `## Themes to draw on (use a few where they fit, not all at once)\n${themeList(j, 'yes').join(', ')}`,
-    themeList(j, 'exclude').length && `## Do not use these\n${themeList(j, 'exclude').join(', ')}`,
+    excluded.length && `## Do not use these\n${excluded.join(', ')}`,
   ].filter(Boolean).join('\n\n');
 }
 const messages = (system, user) => [{ role: 'system', content: `${system}\n\n${AGE_LINE}` }, { role: 'user', content: user }];
@@ -151,7 +168,7 @@ export function writePrompt(j, entries, plan) {
     'You may mention people, places and events as if from earlier entries that were never written. The entry can sit in the middle of a story and needs no neat beginning or ending. ' +
     'Output only the following: a first line of the form "TITLE: ...", a blank line, then the entry. ' +
     'The title is 3 to 7 words about what happens in this entry, never just a character\'s name. No commentary.\n\n' + background(j);
-  const parts = [];
+  const parts = [rulesBlock(j, entries, plan)];
   if (j.mode === 'episodic') {
     const recent = [...entries].sort((a, b) => a.created.localeCompare(b.created));
     parts.push(block('Earlier episodes (for running jokes and consistency; this entry stands alone)', recent));
@@ -193,11 +210,17 @@ export function summaryPrompt(entry) {
     'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"title":"3 to 7 words about what happens, never just a name","synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none"}.',
     `${entry.title}\n\n${entry.text}`);
 }
-export function themePrompt(j, entry) {
+export function suggestPrompt(j, entry) {
+  const decided = (j.rules || []).filter(r => r.status !== 'off').map(r => r.rule);
   return messages(
-    'You suggest reusable themes from a journal entry: characters, objects, clothes, settings, emotions, interactions, habits or rules. ' +
-    'Reply with JSON only: a list of up to 8 short phrases, for example ["playing tennis","a bossy neighbor"].',
-    `Already decided, do not repeat: ${j.themes.map(t => t.name).join(', ') || 'none'}\n\n${entry.title}\n\n${entry.text}`);
+    'You pick reusable material out of a journal entry. Find two things.\n' +
+    '1. Themes: characters, objects, clothes, settings, emotions, interactions or habits. Short phrases, at most 8.\n' +
+    '2. Character rules: a rule one character in the story sets for another, or for themselves. Look for the word "rule" and for wording such as allowed, not allowed, permission, may, must, obliged, forbidden, never, from now on, promise or deal. ' +
+    'Only real rules that should last beyond this moment, at most 5. For "rule" use the exact wording from the entry where it is stated; otherwise state it in one short sentence. ' +
+    'Leave "from" or "consequence" empty if the entry does not give one.\n' +
+    'Reply with JSON only: {"themes":["playing tennis"],"rules":[{"rule":"No tucking in your shirt.","from":"Mara","to":"Tom","consequence":""}]}',
+    `Themes already decided, do not repeat: ${j.themes.map(t => t.name).join(', ') || 'none'}\n` +
+    `Rules already decided, do not repeat: ${decided.join(' | ') || 'none'}\n\n${entry.title}\n\n${entry.text}`);
 }
 
 // ---------- model replies ----------
@@ -230,6 +253,30 @@ export function splitEntry(text) {
 }
 export function titlePrompt(text) {
   return messages('You title journal entries. Reply with only a title of 3 to 7 words about what happens, never just a character\'s name.', text);
+}
+// Turn the model's reply into a queue of things to ask about, rules first.
+export function suggestions(j, reply) {
+  const found = parseJson(reply);
+  const text = v => (typeof v === 'string' ? v.trim() : '');
+  const seen = new Set([...j.themes.map(t => t.name), ...(j.rules || []).filter(r => r.status !== 'off').map(r => r.rule)].map(s => s.toLowerCase()));
+  const fresh = s => s && !seen.has(s.toLowerCase()) && seen.add(s.toLowerCase());
+  const list = v => (Array.isArray(v) ? v : []);
+  const rules = list(found.rules).filter(r => r && fresh(text(r.rule))).slice(0, 5)
+    .map(r => ({ type: 'rule', rule: text(r.rule), from: text(r.from), to: text(r.to), consequence: text(r.consequence) }));
+  const themes = list(Array.isArray(found) ? found : found.themes).map(text).filter(fresh).slice(0, 8)
+    .map(name => ({ type: 'theme', name }));
+  return [...rules, ...themes];
+}
+// status: 'yes', 'exclude' or 'off' (removed; kept so that removal carries to the other device)
+export function setRule(j, fields, status = 'yes') {
+  const rule = (fields.rule || '').trim();
+  if (!rule) return;
+  j.rules ||= [];
+  const old = j.rules.find(r => r.id === fields.id) || j.rules.find(r => r.rule.toLowerCase() === rule.toLowerCase());
+  const next = { id: uid(), from: '', to: '', consequence: '', entry: '', ...old };
+  for (const k of ['from', 'to', 'consequence', 'entry']) if (fields[k] !== undefined) next[k] = fields[k].trim();
+  Object.assign(next, { rule, status, updated: now() });
+  j.rules = [...j.rules.filter(r => r !== old), next];
 }
 export function setTheme(j, name, status) {
   const key = name.trim().toLowerCase();
@@ -264,8 +311,10 @@ export function merge(local, incoming) {
       const k = t.name.toLowerCase();
       if (!themes.has(k) || t.updated > themes.get(k).updated) themes.set(k, t);
     }
+    const rules = new Map();
+    for (const r of [...(a.rules || []), ...(b.rules || [])]) if (!rules.has(r.id) || r.updated > rules.get(r.id).updated) rules.set(r.id, r);
     const ord = b.orderUpdated > a.orderUpdated ? b : a;
-    return { ...newer(a, b), themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
+    return { ...newer(a, b), rules: [...rules.values()], themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
   });
   const ids = new Set(journals.map(j => j.id));
   const entries = combine(local.entries, incoming.entries, newer).filter(e => ids.has(e.journal));

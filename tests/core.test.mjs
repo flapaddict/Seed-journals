@@ -30,7 +30,7 @@ test('precede is told where to end; continue is not', () => {
   assert.ok(!ask('continue').includes('Where your entry must end'));
 });
 test('every request carries the age line', () => {
-  for (const m of [c.placePrompt(j, [], 's'), c.summaryPrompt(E('a')), c.themePrompt(j, E('a'))]) assert.ok(m[0].content.includes(c.AGE_LINE));
+  for (const m of [c.placePrompt(j, [], 's'), c.summaryPrompt(E('a')), c.suggestPrompt(j, E('a'))]) assert.ok(m[0].content.includes(c.AGE_LINE));
 });
 test('continue and precede insert directly beside an entry', () => {
   const list = [E('a'), E('b', { after: ['a'] })];
@@ -68,4 +68,26 @@ test('titles are read from a label and weak ones are spotted', () => {
   assert.equal(c.splitEntry('I woke early.\nThen left.').title, 'Untitled entry');
   for (const t of ['Todd', 'Untitled entry', 'Dear journal', '']) assert.ok(c.weakTitle(t), t);
   assert.ok(!c.weakTitle('Todd buys a boat'));
+});
+test('a rule is in force after the entry that sets it, not before', () => {
+  const jr = c.newJournal({ premise: 'p' });
+  c.setRule(jr, { rule: 'Never tuck in your shirt.', from: 'Mara', to: 'Tom', entry: 'b' });
+  const list = [E('a'), E('b', { after: ['a'] }), E('c', { after: ['b'] })];
+  const ask = (after, before) => c.writePrompt(jr, list, { seed: '', after, before })[1].content;
+  assert.ok(ask(['c'], []).includes('## Character rules in force'));
+  assert.ok(ask(['c'], []).includes('- "Never tuck in your shirt." Set by Mara for Tom.'));
+  const earlier = ask([], ['a']);
+  assert.ok(earlier.includes('## Rules that do not exist yet') && !earlier.includes('rules in force'));
+  c.setRule(jr, { rule: 'Never tuck in your shirt.' }, 'exclude');
+  assert.equal(jr.rules.length, 1);
+  assert.ok(c.writePrompt(jr, list, { seed: '', after: [], before: [] })[0].content.includes('the rule "Never tuck in your shirt."'));
+});
+test('suggestions skip what is decided; rules merge between devices', () => {
+  const a = c.newJournal({ premise: 'p' }), b = structuredClone(a);
+  c.setTheme(a, 'bowties', 'yes'); c.setRule(a, { rule: 'One.' });
+  const q = c.suggestions(a, '{"themes":["Bowties","tennis"],"rules":[{"rule":"one."},{"rule":"Two.","to":"Tom"}]}');
+  assert.deepEqual(q.map(x => x.rule || x.name), ['Two.', 'tennis']);
+  c.setRule(b, { rule: 'Two.' });
+  const wrap = x => ({ journals: [x], entries: [], deleted: {} });
+  assert.equal(c.merge(wrap(a), wrap(b)).state.journals[0].rules.length, 2);
 });

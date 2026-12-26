@@ -14,6 +14,11 @@ The optional helper model handles timing suggestions, notes and themes.
 
 The key is kept in the browser. Other pages on the same `github.io` account address can read browser storage, so only host your own pages there.
 
+## Character rules
+Rules that one character sets for another, with exact wording and an optional consequence. "Save rules and themes"
+finds them in an entry; every field can be edited before saving. In a story journal a rule starts at the entry it
+came from, so entries placed earlier are told it does not exist yet. Manage them under "Rules and themes".
+
 ## Laptop and phone
 Each device keeps its own copy. Export on one, move the zip across (Drive, email, cable) and Import on the other.
 Import merges: new items are added, the newer version of an edited entry wins, and deletions carry over.
@@ -23,7 +28,7 @@ The zip holds one markdown file per entry. It never contains your key. Export no
 
 ## What is sent
 Every request includes "All characters described are over 18 years old." A new entry also gets the premise,
-characters, style, themes, your seed, and short notes on other entries. Continue and precede also send the full
+characters, style, themes, character rules, your seed, and short notes on other entries. Continue and precede also send the full
 text of the entry you started from. "See what was sent" under a draft shows the exact request.
 
 ## Tests

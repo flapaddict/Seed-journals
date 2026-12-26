@@ -15,6 +15,7 @@ const stored = await new Promise((res, rej) => {
 });
 let state = stored || c.emptyState();
 state.drafts ||= {};
+state.journals.forEach(j => { j.rules ||= []; });
 function save() {
   const tx = db.transaction('kv', 'readwrite');
   tx.objectStore('kv').put(state, 'state');
@@ -121,6 +122,7 @@ async function write(j, plan) {
     }
     Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, sent, placing: null });
     delete draftOf(j.id).redo;
+    draftOf(j.id).draftId ||= c.uid(); // lets rules saved from a draft point at the entry it becomes
     save(); render(); scrollTo(0, 0);
   });
 }
@@ -167,7 +169,7 @@ function keep(j, then) {
   const d = draftOf(j.id);
   if (!d.result) return;
   const { plan, result } = d;
-  const e = c.newEntry(j.id, { ...result, seed: plan.seed, after: plan.after, before: plan.before });
+  const e = c.newEntry(j.id, { ...(d.draftId && { id: d.draftId }), ...result, seed: plan.seed, after: plan.after, before: plan.before });
   state.entries.push(e);
   state.drafts[j.id] = { seed: '' };
   if (then) state.drafts[j.id].source = { id: e.id, direction: then };
@@ -262,7 +264,7 @@ screens.journal = jid => {
   let top;
   if (d.result) {
     top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
-      row(button('Save themes', () => suggestThemes(j, d.result))),
+      row(button('Save rules and themes', () => suggest(j, { ...d.result, id: d.draftId }))),
       row(button('Keep', () => keep(j), 'pri'),
         button('Regenerate', () => { d.redo = d.redo === undefined ? d.plan.seed || '' : undefined; save(); render(); })),
       d.redo !== undefined && h('div', { className: 'card' },
@@ -271,7 +273,7 @@ screens.journal = jid => {
         row(button('Write again', () => write(j, { ...d.plan, seed: d.redo.trim(), angle: c.randomAngle(!!d.plan.sourceId) }), 'pri'),
           button('Cancel', () => { delete d.redo; save(); render(); }))),
       row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
-        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } })),
+        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; delete d.draftId; save(); render(); } })),
       d.sent && h('details', {}, h('summary', {}, 'See what was sent to the model'),
         d.sent.map(m => h('div', { className: 'card prose' }, m.content)))];
   } else if (d.placing) {
@@ -310,7 +312,7 @@ screens.journal = jid => {
       j.mode === 'story' && h('div', { className: 'moves' },
         h('button', { onclick: () => move(i, -1), disabled: i === 0, ariaLabel: 'Move earlier' }, '↑'),
         h('button', { onclick: () => move(i, 1), disabled: i === order.length - 1, ariaLabel: 'Move later' }, '↓')))),
-    row(button('Themes', () => go('themes', jid)), button('Edit journal', () => go('edit', jid))));
+    row(button('Rules and themes', () => go('themes', jid)), button('Edit journal', () => go('edit', jid))));
 };
 
 screens.entry = id => {
@@ -319,12 +321,12 @@ screens.entry = id => {
   const j = journal(e.journal);
   const g = c.graph(entriesOf(j.id));
   const rules = { after: [...g.prev.get(id)], before: [...g.next.get(id)] };
-  const link = direction => () => { draftOf(j.id).source = { id, direction }; delete draftOf(j.id).result; draftOf(j.id).placing = null; save(); history.back(); };
+  const link = direction => () => { draftOf(j.id).source = { id, direction }; delete draftOf(j.id).result; delete draftOf(j.id).draftId; draftOf(j.id).placing = null; save(); history.back(); };
   const guard = direction => () => { if (!draftOf(j.id).result || confirm('This replaces the draft you have not kept. Go on?')) link(direction)(); };
   const title = input(e.title), text = area(e.text, { rows: 12 }), synopsis = area(e.synopsis), changes = area(e.changes);
   show(e.title,
     h('div', { className: 'prose' }, e.text),
-    row(button('Precede', guard('precede')), button('Continue', guard('continue'), 'pri'), button('Save themes', () => suggestThemes(j, e))),
+    row(button('Precede', guard('precede')), button('Continue', guard('continue'), 'pri'), button('Save rules and themes', () => suggest(j, e))),
     j.mode === 'story' && h('details', {}, h('summary', {}, 'Timing'), rulePicker(j, rules, id),
       row(button('Save timing', () => {
         // Rules may be stored on the other entry, so replace those too.
@@ -344,6 +346,12 @@ screens.entry = id => {
     row(button('Delete entry', () => { if (confirm('Delete this entry?')) { c.removeEntry(state, id); save(); history.back(); } })));
 };
 
+function ruleFields(value) {
+  const bind = (key, make = input) => make(value[key] || '', { oninput: ev => { value[key] = ev.target.value; } });
+  return [field('Rule (exact wording)', bind('rule', area)), field('From (optional)', bind('from')),
+    field('To (who must obey)', bind('to')), field('Consequence if broken (optional)', bind('consequence'))];
+}
+
 screens.themes = jid => {
   const j = journal(jid);
   const add = input('', { placeholder: 'Add a theme' });
@@ -353,26 +361,66 @@ screens.themes = jid => {
       c.setTheme(j, t.name, 'off'); save(); render();
     }, 'chip' + (status === 'exclude' ? ' no' : '')))) : h('p', { className: 'mut' }, 'None.')];
   };
+  const ruleGroup = (label, status) => {
+    const list = j.rules.filter(r => r.status === status);
+    return [h('h2', {}, label), list.length ? list.map(r => h('button', { className: 'card', onclick: () => go('rule', jid, r.id) },
+      h('strong', {}, `“${r.rule}”`),
+      h('small', {}, [r.from && `From ${r.from}`, r.to && `To ${r.to}`, r.consequence && `If broken: ${r.consequence}`].filter(Boolean).join(' · '))))
+      : h('p', { className: 'mut' }, 'None.')];
+  };
   const put = status => () => { c.setTheme(j, add.value, status); save(); render(); };
-  show('Themes', add, row(button('Use it', put('yes'), 'pri'), button('Exclude it', put('exclude'))),
-    group('In use', 'yes'), group('Excluded', 'exclude'));
+  show('Rules and themes',
+    ruleGroup('Character rules', 'yes'), j.rules.some(r => r.status === 'exclude') && ruleGroup('Excluded rules', 'exclude'),
+    row(button('Add a rule', () => go('rule', jid))),
+    h('h2', {}, 'Add a theme'), add, row(button('Use it', put('yes'), 'pri'), button('Exclude it', put('exclude'))),
+    group('Themes in use', 'yes'), group('Excluded themes', 'exclude'));
 };
 
-async function suggestThemes(j, source) {
-  await busy('Looking for themes…', async signal => {
-    const found = c.parseJson(await chat(c.themePrompt(j, source), { helper: true, signal }));
-    const seen = new Set(j.themes.map(t => t.name.toLowerCase()));
-    const queue = (Array.isArray(found) ? found : []).filter(t => typeof t === 'string' && !seen.has(t.trim().toLowerCase())).slice(0, 8);
-    if (!queue.length) return toast('No new themes found.');
-    go('review', j.id, queue);
+screens.rule = (jid, ruleId) => {
+  const j = journal(jid);
+  const old = j.rules.find(r => r.id === ruleId);
+  const value = { rule: '', from: '', to: '', consequence: '', entry: '', ...old };
+  const list = c.sortTimeline(entriesOf(jid), j.order).order;
+  const starts = h('select', {}, h('option', { value: '' }, 'Always in force'), list.map(e => h('option', { value: e.id }, e.title)));
+  starts.value = list.some(e => e.id === value.entry) ? value.entry : '';
+  const put = status => () => {
+    if (status !== 'off' && !value.rule.trim()) return toast('Write the rule first.');
+    // Leave a not-yet-kept starting entry alone unless another one was picked.
+    const unkept = value.entry && !list.some(e => e.id === value.entry) && !starts.value;
+    c.setRule(j, { ...value, entry: unkept ? value.entry : starts.value }, status); save(); history.back();
+  };
+  show(old ? 'Edit rule' : 'New rule', ruleFields(value),
+    j.mode === 'story' && field('Starts with this entry', starts),
+    row(button('Save rule', put('yes'), 'pri'), button('Exclude', put('exclude'))),
+    old && row(button('Remove rule', () => { if (confirm('Remove this rule?')) put('off')(); })));
+};
+
+async function suggest(j, source) {
+  await busy('Looking for rules and themes…', async signal => {
+    const queue = c.suggestions(j, await chat(c.suggestPrompt(j, source), { helper: true, signal }));
+    if (!queue.length) return toast('Nothing new found.');
+    go('review', j.id, queue, source.id || '');
   });
 }
-screens.review = (jid, queue) => {
-  const name = queue[0];
-  if (!name) return show('Save themes', h('p', { className: 'big' }, 'Done.'), row(button('Done', () => history.back(), 'pri')));
-  const answer = status => () => { if (status) { c.setTheme(journal(jid), name, status); save(); } queue.shift(); render(); };
-  show('Save themes', h('p', { className: 'big' }, `Save theme: ${name}?`),
-    row(button('Yes', answer('yes'), 'pri'), button('No', answer()), button('Exclude', answer('exclude'))));
+screens.review = (jid, queue, sourceId) => {
+  const item = queue[0];
+  if (!item) return show('Save rules and themes', h('p', { className: 'big' }, 'Done.'), row(button('Done', () => history.back(), 'pri')));
+  const isRule = item.type === 'rule';
+  const name = isRule ? null : input(item.name, { oninput: ev => { item.name = ev.target.value; } });
+  const answer = status => () => {
+    if (status) {
+      if (!(isRule ? item.rule : item.name).trim()) return toast('It is empty. Type something or tap No.');
+      const j = journal(jid);
+      if (isRule) c.setRule(j, { ...item, entry: sourceId }, status); else c.setTheme(j, item.name, status);
+      save();
+    }
+    queue.shift(); render(); scrollTo(0, 0);
+  };
+  show('Save rules and themes',
+    h('p', { className: 'big' }, isRule ? 'Save this character rule?' : 'Save this theme?'),
+    isRule ? ruleFields(item) : field('Theme (edit if you like)', name),
+    row(button('Yes', answer('yes'), 'pri'), button('No', answer()), button('Exclude', answer('exclude'))),
+    h('small', { className: 'mut' }, `${queue.length} left`));
 };
 
 // ---------- export / import ----------
