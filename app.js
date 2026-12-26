@@ -110,7 +110,8 @@ async function write(j, plan) {
   await busy('Writing…', async signal => {
     const source = plan.sourceId && entry(plan.sourceId);
     const full = { ...plan, source };
-    const text = await chat(c.writePrompt(j, entriesOf(j.id), full), { signal });
+    const sent = c.writePrompt(j, entriesOf(j.id), full);
+    const text = await chat(sent, { signal });
     const result = c.splitEntry(text);
     if (c.weakTitle(result.title)) {
       try {
@@ -118,7 +119,7 @@ async function write(j, plan) {
         if (!c.weakTitle(better)) result.title = better;
       } catch (e) { if (e.name === 'AbortError') throw e; } // the entry matters more than its title
     }
-    Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, placing: null });
+    Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, sent, placing: null });
     save(); render(); scrollTo(0, 0);
   });
 }
@@ -262,9 +263,11 @@ screens.journal = jid => {
     top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
       row(button('Save themes', () => suggestThemes(j, d.result))),
       row(button('Keep', () => keep(j), 'pri'),
-        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle() }))),
+        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle(!!d.plan.sourceId) }))),
       row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
-        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } }))];
+        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } })),
+      d.sent && h('details', {}, h('summary', {}, 'See what was sent to the model'),
+        d.sent.map(m => h('div', { className: 'card prose' }, m.content)))];
   } else if (d.placing) {
     top = [h('div', { className: 'card' }, h('strong', {}, 'Where does this entry go?'), h('small', {}, d.placing.reason), rulePicker(j, d.placing)),
       row(button('Write it', () => {

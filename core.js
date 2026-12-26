@@ -108,7 +108,15 @@ const ANGLES = [
   'Make the humor a little sharper.', 'Slow down and stay with one moment.',
   'Include a small surprise the narrator did not see coming.', 'End on something unresolved.',
 ];
-export const randomAngle = () => ANGLES[Math.floor(Math.random() * ANGLES.length)];
+// When continuing or preceding, variety must not move the scene somewhere else.
+const LINKED_ANGLES = [
+  'Let a conversation carry most of the entry.', 'Open on a small physical detail from the same scene.',
+  'Make the humor a little sharper.', 'Spend more time on what the narrator is feeling.',
+];
+export const randomAngle = (linked = false) => {
+  const list = linked ? LINKED_ANGLES : ANGLES;
+  return list[Math.floor(Math.random() * list.length)];
+};
 
 const short = (s, n) => (s.length > n ? s.slice(0, n).trimEnd() + '…' : s);
 const note = (e, brief) => {
@@ -154,11 +162,15 @@ export function writePrompt(j, entries, plan) {
     parts.push(block('Timing unknown (do not depend on these or contradict them)', r.unordered.slice(-10)));
   }
   if (plan.source) {
-    const how = plan.direction === 'continue' ? 'Write the next entry, following on from this one'
-      : 'Write the entry that came just before this one, leading up to it';
-    parts.push(`## ${how}\n${plan.source.title}\n\n${plan.source.text}`);
+    const after = plan.direction === 'continue';
+    parts.push(`## The entry ${after ? 'just before' : 'just after'} the one you are writing (full text)\n${plan.source.title}\n\n${plan.source.text}`);
+    parts.push('## Continuity (more important than variety)\n' + (after
+      ? 'Pick up directly from where that entry ends. Keep the same place, people, relationships, mood and unfinished business, and the same established facts. Any jump in time or place must be small and explained. Do not retell it.'
+      : 'Write what led directly into that entry. It must end so that the entry above follows naturally: same people, relationships and established facts. Do not let anything happen that it treats as not yet happened, and do not retell it.'));
+    parts.push(`## This entry\n${plan.seed || (after ? 'Carry on with what was already happening.' : 'Show how things reached that point.')}`);
+  } else {
+    parts.push(plan.seed ? `## This entry\n${plan.seed}` : '## This entry\nChoose what happens.');
   }
-  parts.push(plan.seed ? `## This entry\n${plan.seed}` : '## This entry\nChoose what happens.');
   if (plan.angle) parts.push(`For variety: ${plan.angle}`);
   parts.push(`Length: about ${j.words} words.`);
   return messages(system, parts.filter(Boolean).join('\n\n'));
