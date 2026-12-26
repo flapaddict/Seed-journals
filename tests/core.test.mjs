@@ -23,6 +23,12 @@ test('past, future and unknown are separated in the prompt', () => {
   assert.ok(past.includes('syn-a') && future.includes('syn-z') && unknown.includes('syn-u'));
   assert.ok(!user.content.includes('text a'), 'full text of old entries is not sent');
 });
+test('precede is told where to end; continue is not', () => {
+  const src = E('a', { text: 'The ferry horn sounded. ' + 'x '.repeat(900) });
+  const ask = direction => c.writePrompt(j, [src], { seed: '', after: [], before: ['a'], source: src, direction })[1].content;
+  assert.ok(ask('precede').includes('## Where your entry must end\nThe next entry begins like this:\n"The ferry horn sounded.'));
+  assert.ok(!ask('continue').includes('Where your entry must end'));
+});
 test('every request carries the age line', () => {
   for (const m of [c.placePrompt(j, [], 's'), c.summaryPrompt(E('a')), c.themePrompt(j, E('a'))]) assert.ok(m[0].content.includes(c.AGE_LINE));
 });

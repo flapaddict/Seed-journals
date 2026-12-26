@@ -110,7 +110,7 @@ const ANGLES = [
 ];
 // When continuing or preceding, variety must not move the scene somewhere else.
 const LINKED_ANGLES = [
-  'Let a conversation carry most of the entry.', 'Open on a small physical detail from the same scene.',
+  'Let a conversation carry most of the entry.', 'Notice a small physical detail of the setting.',
   'Make the humor a little sharper.', 'Spend more time on what the narrator is feeling.',
 ];
 export const randomAngle = (linked = false) => {
@@ -166,12 +166,16 @@ export function writePrompt(j, entries, plan) {
     parts.push(`## The entry ${after ? 'just before' : 'just after'} the one you are writing (full text)\n${plan.source.title}\n\n${plan.source.text}`);
     parts.push('## Continuity (more important than variety)\n' + (after
       ? 'Pick up directly from where that entry ends. Keep the same place, people, relationships, mood and unfinished business, and the same established facts. Any jump in time or place must be small and explained. Do not retell it.'
-      : 'Write what led directly into that entry. It must end so that the entry above follows naturally: same people, relationships and established facts. Do not let anything happen that it treats as not yet happened, and do not retell it.'));
+      : 'You are writing what led directly into that entry. First work out where and when it opens, who is there and what is already going on. Your entry must END in that place, with those people, at the moment just before it begins. Stay in or close to that setting; if you start elsewhere, travel there before the end. Do not let anything happen that it treats as not yet happened, and do not retell it.'));
     parts.push(`## This entry\n${plan.seed || (after ? 'Carry on with what was already happening.' : 'Show how things reached that point.')}`);
   } else {
     parts.push(plan.seed ? `## This entry\n${plan.seed}` : '## This entry\nChoose what happens.');
   }
   if (plan.angle) parts.push(`For variety: ${plan.angle}`);
+  if (plan.source && plan.direction === 'precede') {
+    parts.push(`## Where your entry must end\nThe next entry begins like this:\n"${short(plan.source.text, 700)}"\n` +
+      'Write your last paragraph so that these lines could follow it immediately. Do not copy them.');
+  }
   parts.push(`Length: about ${j.words} words.`);
   return messages(system, parts.filter(Boolean).join('\n\n'));
 }

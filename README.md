@@ -24,7 +24,7 @@ The zip holds one markdown file per entry. It never contains your key. Export no
 ## What is sent
 Every request includes "All characters described are over 18 years old." A new entry also gets the premise,
 characters, style, themes, your seed, and short notes on other entries. Continue and precede also send the full
-text of the entry you started from.
+text of the entry you started from. "See what was sent" under a draft shows the exact request.
 
 ## Tests
 `node --test tests/*.mjs`

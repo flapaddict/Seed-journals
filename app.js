@@ -120,6 +120,7 @@ async function write(j, plan) {
       } catch (e) { if (e.name === 'AbortError') throw e; } // the entry matters more than its title
     }
     Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, sent, placing: null });
+    delete draftOf(j.id).redo;
     save(); render(); scrollTo(0, 0);
   });
 }
@@ -263,7 +264,12 @@ screens.journal = jid => {
     top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
       row(button('Save themes', () => suggestThemes(j, d.result))),
       row(button('Keep', () => keep(j), 'pri'),
-        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle(!!d.plan.sourceId) }))),
+        button('Regenerate', () => { d.redo = d.redo === undefined ? d.plan.seed || '' : undefined; save(); render(); })),
+      d.redo !== undefined && h('div', { className: 'card' },
+        field('Prompt for the new version (change it, keep it, or leave it blank)',
+          area(d.redo, { oninput: ev => { d.redo = ev.target.value; save(); } })),
+        row(button('Write again', () => write(j, { ...d.plan, seed: d.redo.trim(), angle: c.randomAngle(!!d.plan.sourceId) }), 'pri'),
+          button('Cancel', () => { delete d.redo; save(); render(); }))),
       row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
         button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } })),
       d.sent && h('details', {}, h('summary', {}, 'See what was sent to the model'),
