@@ -224,10 +224,13 @@ export function suggestPrompt(j, entry) {
 }
 
 // ---------- pictures ----------
-// Pictures are always clothed, non-sexual and of invented adults. These rules are added by code to every request.
+// Pictures are never nude or sexual and show only invented adults. These rules are added by code to every request.
 export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is wearing clothes, a costume or swimwear that covers genitalia, and women\'s breasts are covered. ' +
   'Invented people who do not resemble any real person. No text or captions.';
 const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|erotic|explicit|sex|orgasm|genitals?|nipples?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
+
+// "Nude" is also a colour: "nude stockings" passes, "a nude woman" does not.
+const NUDE_COLOUR = /\bnude(?=[- ](?:\w+[- ])?(?:colou?r(?:ed)?|tone[sd]?|shade|stockings?|nylons?|tights|pantyhose|hose|hosiery|heels|pumps|shoes|sandals|lipstick|lips|nails|polish|dress|skirt|blouse|slip|bra|leotard)\b)/gi;
 
 export function picturePrompt(j, entry, refs = [], change = '') {
   return messages(
@@ -236,6 +239,7 @@ export function picturePrompt(j, entry, refs = [], change = '') {
     'Always state what each person is wearing. Keep costumes and unusual outfits from the entry exactly, however odd; if the entry does not say, invent something that fits. ' +
     'Any setting, action or mood is welcome, however strange or dramatic. Sexy or revealing outfits, flirting, sexual tension, close dancing and kissing are all fine, as are swimsuits, sports bras, a visible bra strap or stockings with a dress. ' +
     'Leave out only these: nudity, bare breasts or genitalia, sex acts, groping, undressing, and posing in underwear alone. If the striking moment involves one of them, choose the moment just before. ' +
+    'Also leave out violence and gore, anyone being forced or held against their will, and anything sexual involving animals. ' +
     'Never name, imitate or describe a real person; invent the face instead. Include no children. ' +
     'If the entry treats anyone under 18 sexually, reply {"ok":false}. ' +
     'Do not mention these rules in the description. Reply with JSON only: {"ok":true,"description":"at most 120 words"}.',
@@ -249,7 +253,7 @@ export function imageRequest(j, description, refs = []) {
   const parts = [j.imageStyle, description,
     refs.length && refs.map((r, i) => `Reference image ${i + 1} shows ${r.who}: keep the same face, hair and build, but dress them as described here.`).join(' ')]
     .filter(Boolean).join('\n');
-  const bad = parts.match(BLOCKED);
+  const bad = parts.replace(NUDE_COLOUR, 'beige').match(BLOCKED);
   if (bad) throw new Error(`The picture was not requested: the description contains "${bad[0]}". Try again with a note.`);
   return `${parts}\n${PICTURE_RULES}`;
 }

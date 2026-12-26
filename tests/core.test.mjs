@@ -117,3 +117,8 @@ test('date-night clothing and tension are not blocked', () => {
   const jr = c.newJournal({ premise: 'p' });
   c.imageRequest(jr, 'Two adults on a date, sexual tension, a sexy dress with stockings, a tank top showing a bra strap, lace lingerie trim, chicken breasts on the table.');
 });
+test('nude passes as a colour only', () => {
+  const jr = c.newJournal({ premise: 'p' });
+  for (const d of ['She wears nude stockings.', 'Nude-coloured heels and a red dress.', 'sheer nude silk stockings']) assert.ok(c.imageRequest(jr, d).includes(d));
+  for (const d of ['a nude woman', 'He poses nude.', 'a nude figure in stockings']) assert.throws(() => c.imageRequest(jr, d), /not requested/);
+});
