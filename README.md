@@ -20,7 +20,8 @@ finds them in an entry; every field can be edited before saving. In a story jour
 came from, so entries placed earlier are told it does not exist yet. Manage them under "Rules and themes".
 
 ## Pictures
-Open a kept entry and tap "Make a picture". The helper model describes one moment, including clothing, and the image
+Tap "Make a picture" under a draft or a kept entry. A draft's picture stays with it: keeping the entry keeps the
+picture, and discarding or regenerating the text discards it. The helper model describes one moment, including clothing, and the image
 model paints it. Keep, regenerate (with an optional note) or discard. A kept picture can be a reference for later
 ones (up to three per journal). Costumes and odd scenes are fine. Sexy outfits and romantic tension are fine; nudity and sex acts are not. Only invented adults are shown. They are included in Export.
 

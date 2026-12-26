@@ -145,8 +145,10 @@ async function write(j, plan) {
         if (!c.weakTitle(better)) result.title = better;
       } catch (e) { if (e.name === 'AbortError') throw e; } // the entry matters more than its title
     }
+    dropDraftPicture(draftOf(j.id));
     Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, sent, placing: null });
     delete draftOf(j.id).redo;
+    cleanImages();
     draftOf(j.id).draftId ||= c.uid(); // lets rules saved from a draft point at the entry it becomes
     save(); render(); scrollTo(0, 0);
   });
@@ -194,7 +196,11 @@ function keep(j, then) {
   const d = draftOf(j.id);
   if (!d.result) return;
   const { plan, result } = d;
-  const e = c.newEntry(j.id, { ...(d.draftId && { id: d.draftId }), ...result, seed: plan.seed, after: plan.after, before: plan.before });
+  const unconfirmed = state.pending[d.draftId]?.image;
+  const image = unconfirmed || d.image;
+  const e = c.newEntry(j.id, { ...(d.draftId && { id: d.draftId }), ...result, seed: plan.seed, after: plan.after, before: plan.before,
+    ...(image && { image, imageAt: c.now() }) });
+  delete state.pending[e.id];
   state.entries.push(e);
   state.drafts[j.id] = { seed: '' };
   if (then) state.drafts[j.id].source = { id: e.id, direction: then };
@@ -216,8 +222,25 @@ async function makeNotes(id) {
 }
 
 // ---------- pictures ----------
+// A picture belongs to a kept entry, or to the draft that will become one. Both share the same id.
+function target(id) {
+  const kept = entry(id);
+  if (kept) return { e: kept, j: journal(kept.journal), holder: kept };
+  for (const j of state.journals) {
+    const d = state.drafts[j.id];
+    if (d?.draftId === id && d.result) return { e: { ...d.result, id }, j, holder: d };
+  }
+  return null;
+}
+// The draft's picture goes when its text does.
+function dropDraftPicture(d) {
+  if (!d?.draftId) return;
+  delete state.pending[d.draftId]; delete d.image; delete d.imageAt;
+}
 async function makePicture(id, change = '') {
-  const e = entry(id), j = journal(e.journal);
+  const found = target(id);
+  if (!found) return;
+  const { e, j } = found;
   await busy('Describing the scene…', async signal => {
     if (!settings.image) throw new Error('Add an image model in Settings first.');
     const refs = [];
@@ -241,32 +264,34 @@ async function makePicture(id, change = '') {
     const result = data.data?.[0];
     if (!response.ok || !result?.b64_json) throw new Error(data.error?.message || `The image model returned no picture (${response.status}).`);
     const image = c.uid();
+    if (target(id)?.e.text !== e.text) return; // the entry was discarded or replaced while painting
     await putImage(image, { bytes: Uint8Array.from(atob(result.b64_json), ch => ch.charCodeAt(0)), type: result.media_type || 'image/png' });
     state.pending[id] = { image, prompt, change };
     save(); render(); cleanImages();
   });
 }
 
-function pictureSection(j, e) {
-  const p = state.pending[e.id];
+function pictureSection(id) {
+  const { e, j, holder } = target(id);
+  const p = state.pending[id];
   if (p) {
     const change = input(p.change, { placeholder: 'Optional: what to change', oninput: ev => { p.change = ev.target.value; save(); } });
     return [picture(p.image),
       row(button('Keep picture', () => {
-        const stamp = c.now();
-        Object.assign(e, { image: p.image, imageAt: stamp });
-        delete state.pending[e.id]; save(); render(); cleanImages();
-      }, 'pri'), button('Regenerate', () => makePicture(e.id, p.change.trim())),
-      button('Discard', () => { delete state.pending[e.id]; save(); render(); cleanImages(); })),
+        Object.assign(holder, { image: p.image, imageAt: c.now() });
+        delete state.pending[id]; save(); render(); cleanImages();
+      }, 'pri'), button('Regenerate picture', () => makePicture(id, p.change.trim())),
+      button('Discard picture', () => { delete state.pending[id]; save(); render(); cleanImages(); })),
       field('Note for the next try', change),
       h('details', {}, h('summary', {}, 'See what was sent to the image model'), h('div', { className: 'card prose' }, p.prompt))];
   }
-  if (!e.image) return row(button('Make a picture', () => makePicture(e.id)));
+  if (!holder.image) return row(button('Make a picture', () => makePicture(id)));
+  const remove = () => { if (!confirm('Remove this picture?')) return; Object.assign(holder, { image: '', imageAt: c.now() }); save(); render(); cleanImages(); };
+  const redo = row(button('New picture', () => makePicture(id)), button('Remove picture', remove));
+  if (!entry(id)) return [picture(holder.image), redo]; // references are chosen once the entry is kept
   const ref = c.liveRefs(j).find(r => r.image === e.image);
   const who = input(ref?.who || '', { placeholder: 'Tom, the man on the left' });
-  return [picture(e.image),
-    row(button('New picture', () => makePicture(e.id)),
-      button('Remove picture', () => { if (!confirm('Remove this picture?')) return; Object.assign(e, { image: '', imageAt: c.now() }); save(); render(); cleanImages(); })),
+  return [picture(e.image), redo,
     h('details', {}, h('summary', {}, ref ? 'Used as a reference picture' : 'Use as a reference for later pictures'),
       field('Who is shown', who),
       row(button('Save reference', () => {
@@ -346,7 +371,7 @@ screens.edit = id => {
       state.deleted[id] = stamp;
       state.entries = state.entries.filter(e => e.journal !== id);
       state.journals = state.journals.filter(x => x.id !== id);
-      delete state.drafts[id];
+      dropDraftPicture(state.drafts[id]); delete state.drafts[id];
       save(); cleanImages(); stack = [['home']]; render();
     })));
 };
@@ -359,6 +384,7 @@ screens.journal = jid => {
   let top;
   if (d.result) {
     top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
+      pictureSection(d.draftId ||= c.uid()),
       row(button('Save rules and themes', () => suggest(j, { ...d.result, id: d.draftId }))),
       row(button('Keep', () => keep(j), 'pri'),
         button('Regenerate', () => { d.redo = d.redo === undefined ? d.plan.seed || '' : undefined; save(); render(); })),
@@ -368,7 +394,7 @@ screens.journal = jid => {
         row(button('Write again', () => write(j, { ...d.plan, seed: d.redo.trim(), angle: c.randomAngle(!!d.plan.sourceId) }), 'pri'),
           button('Cancel', () => { delete d.redo; save(); render(); }))),
       row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
-        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; delete d.draftId; save(); render(); } })),
+        button('Discard', () => { if (confirm('Discard this draft?')) { dropDraftPicture(d); delete d.result; delete d.draftId; save(); render(); cleanImages(); } })),
       d.sent && h('details', {}, h('summary', {}, 'See what was sent to the model'),
         d.sent.map(m => h('div', { className: 'card prose' }, m.content)))];
   } else if (d.placing) {
@@ -416,12 +442,12 @@ screens.entry = id => {
   const j = journal(e.journal);
   const g = c.graph(entriesOf(j.id));
   const rules = { after: [...g.prev.get(id)], before: [...g.next.get(id)] };
-  const link = direction => () => { draftOf(j.id).source = { id, direction }; delete draftOf(j.id).result; delete draftOf(j.id).draftId; draftOf(j.id).placing = null; save(); history.back(); };
+  const link = direction => () => { dropDraftPicture(draftOf(j.id)); draftOf(j.id).source = { id, direction }; delete draftOf(j.id).result; delete draftOf(j.id).draftId; draftOf(j.id).placing = null; save(); history.back(); };
   const guard = direction => () => { if (!draftOf(j.id).result || confirm('This replaces the draft you have not kept. Go on?')) link(direction)(); };
   const title = input(e.title), text = area(e.text, { rows: 12 }), synopsis = area(e.synopsis), changes = area(e.changes);
   show(e.title,
     h('div', { className: 'prose' }, e.text),
-    pictureSection(j, e),
+    pictureSection(id),
     row(button('Precede', guard('precede')), button('Continue', guard('continue'), 'pri'), button('Save rules and themes', () => suggest(j, e))),
     j.mode === 'story' && h('details', {}, h('summary', {}, 'Timing'), rulePicker(j, rules, id),
       row(button('Save timing', () => {

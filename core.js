@@ -264,6 +264,7 @@ export const liveRefs = j => (j.refs || []).filter(r => !r.off);
 // Every picture something still points at.
 export function usedImages(state) {
   return new Set([...state.entries.map(e => e.image), ...Object.values(state.pending || {}).map(p => p.image),
+    ...Object.values(state.drafts || {}).map(d => d.image),
     ...state.journals.flatMap(j => liveRefs(j).map(r => r.image))].filter(Boolean));
 }
 
