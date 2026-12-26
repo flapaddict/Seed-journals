@@ -225,8 +225,8 @@ export function suggestPrompt(j, entry) {
 
 // ---------- pictures ----------
 // Pictures are always clothed, non-sexual and of invented adults. These rules are added by code to every request.
-export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is fully clothed. ' +
-  'An everyday, non-sexual scene. Invented people who do not resemble any real person. No text or captions.';
+export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is dressed in everyday clothes that cover their body. ' +
+  'An ordinary, casual moment. Invented people who do not resemble any real person. No text or captions.';
 const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|lingerie|underwear|panties|thong|bikini|erotic|explicit|sex|sexy|sexual|orgasm|genitals?|nipples?|breasts?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
 
 export function picturePrompt(j, entry, refs = [], change = '') {
