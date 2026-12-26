@@ -111,7 +111,14 @@ async function write(j, plan) {
     const source = plan.sourceId && entry(plan.sourceId);
     const full = { ...plan, source };
     const text = await chat(c.writePrompt(j, entriesOf(j.id), full), { signal });
-    Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result: c.splitEntry(text), placing: null });
+    const result = c.splitEntry(text);
+    if (c.weakTitle(result.title)) {
+      try {
+        const better = c.cleanTitle((await chat(c.titlePrompt(result.text), { helper: true, signal })).split('\n')[0]);
+        if (!c.weakTitle(better)) result.title = better;
+      } catch (e) { if (e.name === 'AbortError') throw e; } // the entry matters more than its title
+    }
+    Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result, placing: null });
     save(); render(); scrollTo(0, 0);
   });
 }
@@ -173,6 +180,7 @@ async function makeNotes(id) {
     const n = c.parseJson(await chat(c.summaryPrompt(e), { helper: true }));
     const current = entry(id);
     if (!current) return;
+    if (c.weakTitle(current.title) && !c.weakTitle(c.cleanTitle(n.title))) current.title = c.cleanTitle(n.title);
     Object.assign(current, { synopsis: String(n.synopsis || ''), changes: String(n.changes || ''), updated: c.now() });
     save();
   } catch { toast('Kept, but its notes failed. Open the entry to retry.'); }
@@ -252,9 +260,9 @@ screens.journal = jid => {
   let top;
   if (d.result) {
     top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
+      row(button('Save themes', () => suggestThemes(j, d.result))),
       row(button('Keep', () => keep(j), 'pri'),
-        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle() })),
-        button('Save themes', () => suggestThemes(j, d.result))),
+        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle() }))),
       row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
         button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } }))];
   } else if (d.placing) {

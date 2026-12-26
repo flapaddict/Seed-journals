@@ -141,7 +141,8 @@ const messages = (system, user) => [{ role: 'system', content: `${system}\n\n${A
 export function writePrompt(j, entries, plan) {
   const system = 'You write entries for a fictional journal, for entertainment. Write in the first person as the journal\'s author. ' +
     'You may mention people, places and events as if from earlier entries that were never written. The entry can sit in the middle of a story and needs no neat beginning or ending. ' +
-    'Output only a short title on the first line, a blank line, then the entry. No commentary.\n\n' + background(j);
+    'Output only the following: a first line of the form "TITLE: ...", a blank line, then the entry. ' +
+    'The title is 3 to 7 words about what happens in this entry, never just a character\'s name. No commentary.\n\n' + background(j);
   const parts = [];
   if (j.mode === 'episodic') {
     const recent = [...entries].sort((a, b) => a.created.localeCompare(b.created));
@@ -173,7 +174,7 @@ export function placePrompt(j, entries, seed) {
 }
 export function summaryPrompt(entry) {
   return messages(
-    'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none"}.',
+    'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"title":"3 to 7 words about what happens, never just a name","synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none"}.',
     `${entry.title}\n\n${entry.text}`);
 }
 export function themePrompt(j, entry) {
@@ -190,11 +191,29 @@ export function parseJson(text) {
   if (start < 0 || end < start) throw new Error('The model did not return the expected format.');
   return JSON.parse(text.slice(start, end + 1));
 }
+// A title is weak if it is missing, a single word (often just a name) or a greeting.
+export function weakTitle(title) {
+  const t = String(title || '').trim();
+  return !t || t === 'Untitled entry' || !/\s/.test(t) || /^dear\b/i.test(t) || /,$/.test(t);
+}
+const tidy = s => String(s || '').trim().replace(/^[#*_\s]+|[*_\s]+$/g, '').replace(/^title\s*:\s*/i, '').replace(/^[*_"“\s]+|[*_"”\s]+$/g, '');
+export const cleanTitle = s => tidy(s).slice(0, 90);
+
 export function splitEntry(text) {
   const t = text.trim().replace(/^```\w*\n|\n```$/g, '').trim();
-  const nl = t.indexOf('\n');
-  const first = (nl < 0 ? '' : t.slice(0, nl)).replace(/^#+\s*|\*\*|^title:\s*/gi, '').trim();
-  return first && first.length <= 90 ? { title: first, text: t.slice(nl).trim() } : { title: 'Untitled entry', text: t };
+  const lines = t.split('\n');
+  // Prefer a labelled title, even if the model put a remark above it.
+  let at = lines.slice(0, 4).findIndex(l => /^[#*_\s]*title\s*:/i.test(l));
+  if (at < 0 && lines.length > 1) {
+    const first = tidy(lines[0]);
+    const heading = /^\s*(#|\*\*)/.test(lines[0]) || (lines[1].trim() === '' && !/[.!?,]$/.test(first));
+    if (heading && first.length <= 90) at = 0;
+  }
+  if (at < 0) return { title: 'Untitled entry', text: t };
+  return { title: cleanTitle(lines[at]) || 'Untitled entry', text: lines.slice(at + 1).join('\n').trim() };
+}
+export function titlePrompt(text) {
+  return messages('You title journal entries. Reply with only a title of 3 to 7 words about what happens, never just a character\'s name.', text);
 }
 export function setTheme(j, name, status) {
   const key = name.trim().toLowerCase();

@@ -56,3 +56,10 @@ test('model replies are tolerated when messy', () => {
   assert.deepEqual(c.parseJson('Sure!\n```json\n["a"]\n```'), ['a']);
   assert.deepEqual(c.splitEntry('# Day One\n\nHello.'), { title: 'Day One', text: 'Hello.' });
 });
+test('titles are read from a label and weak ones are spotted', () => {
+  assert.deepEqual(c.splitEntry('**TITLE: The Last Train**\n\nTodd snored.'), { title: 'The Last Train', text: 'Todd snored.' });
+  assert.deepEqual(c.splitEntry('Sure.\nTitle: A Floor to Sleep On\n\nBody'), { title: 'A Floor to Sleep On', text: 'Body' });
+  assert.equal(c.splitEntry('I woke early.\nThen left.').title, 'Untitled entry');
+  for (const t of ['Todd', 'Untitled entry', 'Dear journal', '']) assert.ok(c.weakTitle(t), t);
+  assert.ok(!c.weakTitle('Todd buys a boat'));
+});
