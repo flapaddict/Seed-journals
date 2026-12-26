@@ -11,6 +11,7 @@ button,select,input,textarea{font:inherit;color:var(--fg)}
 button{min-height:46px;padding:8px 16px;border:1px solid var(--line);border-radius:10px;background:var(--card);cursor:pointer}
 button.pri{background:var(--acc);border-color:var(--acc);color:var(--on);font-weight:600}
 button:disabled{opacity:.5}
+#meter{margin-left:auto;flex:none;min-height:0;padding:2px 8px;border:0;background:none;color:var(--mut);font-size:12px;line-height:1.35;text-align:right;white-space:pre}
 #back{font-size:26px;line-height:1;padding:0 14px}
 input,textarea,select{width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
 textarea{min-height:96px;resize:vertical}

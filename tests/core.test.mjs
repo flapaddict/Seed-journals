@@ -122,3 +122,6 @@ test('nude passes as a colour only', () => {
   for (const d of ['She wears nude stockings.', 'Nude-coloured heels and a red dress.', 'sheer nude silk stockings']) assert.ok(c.imageRequest(jr, d).includes(d));
   for (const d of ['a nude woman', 'He poses nude.', 'a nude figure in stockings']) assert.throws(() => c.imageRequest(jr, d), /not requested/);
 });
+test('costs are readable', () => {
+  assert.equal(c.money(0.0042), '$0.0042'); assert.equal(c.money(0.035), '$0.04'); assert.equal(c.money(0), '$0.00'); assert.equal(c.money(undefined), '');
+});

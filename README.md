@@ -25,6 +25,10 @@ picture, and discarding or regenerating the text discards it. The helper model d
 model paints it. Keep, regenerate (with an optional note) or discard. A kept picture can be a reference for later
 ones (up to three per journal). Costumes and odd scenes are fine. Sexy outfits and romantic tension are fine; nudity and sex acts are not. Only invented adults are shown. They are included in Export.
 
+## Spending
+The top corner shows what the last entry or picture cost and today's total for your key (UTC day). Tap it for recent
+requests. Spending records stay on the device.
+
 ## Laptop and phone
 Each device keeps its own copy. Export on one, move the zip across (Drive, email, cable) and Import on the other.
 Import merges: new items are added, the newer version of an edited entry wins, and deletions carry over.

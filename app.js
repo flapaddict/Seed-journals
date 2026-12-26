@@ -91,19 +91,48 @@ addEventListener('popstate', () => { if (stack.length > 1) stack.pop(); render()
 $('back').onclick = () => history.back();
 const show = (title, ...kids) => { $('heading').textContent = title; $('view').append(...kids.flat(Infinity).filter(Boolean)); };
 
+// ---------- spending ----------
+// Each response says what it cost; the key reports what was spent today (UTC).
+let keyInfo = null, actionCost = null;
+function spent(what, model, cost) {
+  if (typeof cost !== 'number') return;
+  state.spend = [{ at: c.now(), what, model, cost }, ...(state.spend || [])].slice(0, 30);
+  if (actionCost !== null && what !== 'notes') actionCost += cost;
+  save(); showMeter();
+}
+function showMeter() {
+  const lines = [state.last && `${state.last.what} ${c.money(state.last.cost)}`,
+    typeof keyInfo?.usage_daily === 'number' && `today ${c.money(keyInfo.usage_daily)}`].filter(Boolean);
+  $('meter').textContent = lines.join('\n'); $('meter').hidden = !lines.length;
+}
+async function refreshKey() {
+  if (!settings.key) return;
+  try {
+    const r = await fetch(`${API}/key`, { headers: { Authorization: `Bearer ${settings.key}` } });
+    if (r.ok) keyInfo = (await r.json()).data;
+  } catch {} // the meter is only a convenience
+  showMeter();
+}
+$('meter').onclick = () => { if (stack.at(-1)[0] !== 'spending') go('spending'); };
+
 // ---------- model calls ----------
 let abort = null;
-async function busy(label, work) {
+async function busy(label, work, what) {
   if (abort) return toast('Still working on the last request.');
   abort = new AbortController();
+  actionCost = 0;
   $('busytext').textContent = label; $('busy').hidden = false;
   try { return await work(abort.signal); }
   catch (e) { if (e.name !== 'AbortError') toast(e.message); }
-  finally { abort = null; $('busy').hidden = true; }
+  finally {
+    abort = null; $('busy').hidden = true;
+    if (what && actionCost) { state.last = { what, cost: actionCost }; save(); }
+    actionCost = null; showMeter(); refreshKey();
+  }
 }
 $('cancel').onclick = () => abort?.abort();
 
-async function chat(messages, { helper = false, signal, temperature } = {}) {
+async function chat(messages, { what = 'helper', helper = false, signal, temperature } = {}) {
   const model = (helper && settings.helper) || settings.model;
   if (!settings.key || !model) throw new Error('Add your OpenRouter key and model in Settings first.');
   let convo = messages, out = '';
@@ -119,6 +148,7 @@ async function chat(messages, { helper = false, signal, temperature } = {}) {
       const hint = { 401: 'Check your key.', 402: 'Out of credits.', 429: 'Rate limited, try again shortly.' }[r.status];
       throw new Error(hint || data.error?.message || `Request failed (${r.status}).`);
     }
+    spent(what, model, data.usage?.cost);
     const choice = data.choices?.[0], piece = choice?.message?.content || '';
     out += piece;
     if (choice?.finish_reason !== 'length' || !piece) break;
@@ -137,11 +167,11 @@ async function write(j, plan) {
     const source = plan.sourceId && entry(plan.sourceId);
     const full = { ...plan, source };
     const sent = c.writePrompt(j, entriesOf(j.id), full);
-    const text = await chat(sent, { signal });
+    const text = await chat(sent, { what: 'entry', signal });
     const result = c.splitEntry(text);
     if (c.weakTitle(result.title)) {
       try {
-        const better = c.cleanTitle((await chat(c.titlePrompt(result.text), { helper: true, signal })).split('\n')[0]);
+        const better = c.cleanTitle((await chat(c.titlePrompt(result.text), { what: 'title', helper: true, signal })).split('\n')[0]);
         if (!c.weakTitle(better)) result.title = better;
       } catch (e) { if (e.name === 'AbortError') throw e; } // the entry matters more than its title
     }
@@ -151,7 +181,7 @@ async function write(j, plan) {
     cleanImages();
     draftOf(j.id).draftId ||= c.uid(); // lets rules saved from a draft point at the entry it becomes
     save(); render(); scrollTo(0, 0);
-  });
+  }, 'entry');
 }
 
 async function start(j) {
@@ -165,7 +195,7 @@ async function start(j) {
   let proposal = { after: [], before: [], reason: '' };
   const ok = await busy('Finding its place in the timeline…', async signal => {
     try {
-      const p = c.parseJson(await chat(c.placePrompt(j, list, seed), { helper: true, signal }));
+      const p = c.parseJson(await chat(c.placePrompt(j, list, seed), { what: 'timeline', helper: true, signal }));
       const known = ids => (Array.isArray(ids) ? ids.filter(id => list.some(e => e.id === id)) : []);
       proposal = { after: known(p.after), before: known(p.before), reason: String(p.reason || '') };
       if (c.makesLoop(list, proposal.after, proposal.before)) proposal = { after: [], before: [], reason: 'The suggestion contradicted itself. Please choose.' };
@@ -212,7 +242,7 @@ function keep(j, then) {
 async function makeNotes(id) {
   const e = entry(id);
   try {
-    const n = c.parseJson(await chat(c.summaryPrompt(e), { helper: true }));
+    const n = c.parseJson(await chat(c.summaryPrompt(e), { what: 'notes', helper: true }));
     const current = entry(id);
     if (!current) return;
     if (c.weakTitle(current.title) && !c.weakTitle(c.cleanTitle(n.title))) current.title = c.cleanTitle(n.title);
@@ -248,7 +278,7 @@ async function makePicture(id, change = '') {
       const p = await getImage(r.image);
       if (p) refs.push({ ...r, pic: p });
     }
-    const reply = c.parseJson(await chat(c.picturePrompt(j, e, refs, change), { helper: true, signal }));
+    const reply = c.parseJson(await chat(c.picturePrompt(j, e, refs, change), { what: 'scene', helper: true, signal }));
     if (reply.ok === false || !reply.description) throw new Error('No picture can be made for this entry.');
     const prompt = c.imageRequest(j, String(reply.description), refs);
     $('busytext').textContent = 'Painting… this can take a minute';
@@ -262,13 +292,14 @@ async function makePicture(id, change = '') {
     });
     const data = await response.json().catch(() => ({}));
     const result = data.data?.[0];
+    spent('image', settings.image, data.usage?.cost);
     if (!response.ok || !result?.b64_json) throw new Error(data.error?.message || `The image model returned no picture (${response.status}).`);
     const image = c.uid();
     if (target(id)?.e.text !== e.text) return; // the entry was discarded or replaced while painting
     await putImage(image, { bytes: Uint8Array.from(atob(result.b64_json), ch => ch.charCodeAt(0)), type: result.media_type || 'image/png' });
     state.pending[id] = { image, prompt, change };
     save(); render(); cleanImages();
-  });
+  }, 'picture');
 }
 
 function pictureSection(id) {
@@ -331,9 +362,21 @@ screens.settings = () => {
     list,
     row(button('Save', () => {
       settings = { key: key.value.trim(), model: model.value.trim(), helper: helper.value.trim(), image: image.value.trim() };
-      try { localStorage.setItem('seed-journals', JSON.stringify(settings)); toast('Saved.'); history.back(); }
+      try { localStorage.setItem('seed-journals', JSON.stringify(settings)); toast('Saved.'); history.back(); refreshKey(); }
       catch { toast('Could not save settings.'); }
     }, 'pri')));
+};
+
+screens.spending = () => {
+  const left = keyInfo?.limit_remaining;
+  show('Spending',
+    h('p', {}, typeof keyInfo?.usage_daily === 'number' ? `Today: ${c.money(keyInfo.usage_daily)} on this key. The day resets at midnight UTC.` : 'Today\'s total is not available.'),
+    typeof left === 'number' && h('p', {}, `Left under this key's limit: ${c.money(left)}`),
+    h('p', { className: 'mut' }, 'Your account balance is shown on openrouter.ai, not here.'),
+    h('h2', {}, 'Recent requests'),
+    (state.spend || []).map(x => h('div', { className: 'card' }, h('strong', {}, `${x.what} · ${c.money(x.cost)}`),
+      h('small', {}, `${new Date(x.at).toLocaleString()} · ${x.model}`))),
+    !state.spend?.length && h('p', { className: 'mut' }, 'Nothing recorded yet.'));
 };
 
 screens.edit = id => {
@@ -519,7 +562,7 @@ screens.rule = (jid, ruleId) => {
 
 async function suggest(j, source) {
   await busy('Looking for rules and themes…', async signal => {
-    const queue = c.suggestions(j, await chat(c.suggestPrompt(j, source), { helper: true, signal }));
+    const queue = c.suggestions(j, await chat(c.suggestPrompt(j, source), { what: 'themes', helper: true, signal }));
     if (!queue.length) return toast('Nothing new found.');
     go('review', j.id, queue, source.id || '');
   });
@@ -560,12 +603,13 @@ async function importFile(file) {
     const files = await c.unzip(new Uint8Array(await file.arrayBuffer()));
     const { state: merged, count } = c.merge(state, c.fromFiles(files));
     for (const { id, bytes, type } of c.imagesFrom(files)) await putImage(id, { bytes, type });
-    state = { ...merged, drafts: state.drafts, pending: state.pending };
+    state = { ...merged, drafts: state.drafts, pending: state.pending, spend: state.spend, last: state.last };
     save(); render(); cleanImages();
     toast(`Imported: ${count.added} new, ${count.updated} updated, ${count.removed} removed.`);
   } catch (e) { toast(`Import failed: ${e.message}`); }
 }
 
 cleanImages();
+refreshKey();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 render();

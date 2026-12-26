@@ -268,6 +268,9 @@ export function usedImages(state) {
     ...state.journals.flatMap(j => liveRefs(j).map(r => r.image))].filter(Boolean));
 }
 
+// Costs are tiny, so show more digits below one cent.
+export const money = v => (typeof v !== 'number' ? '' : '$' + v.toFixed(v > 0 && v < 0.01 ? 4 : 2));
+
 // ---------- model replies ----------
 export function parseJson(text) {
   const start = text.search(/[[{]/);
