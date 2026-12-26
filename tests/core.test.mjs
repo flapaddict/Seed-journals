@@ -125,3 +125,14 @@ test('nude passes as a colour only', () => {
 test('costs are readable', () => {
   assert.equal(c.money(0.0042), '$0.0042'); assert.equal(c.money(0.035), '$0.04'); assert.equal(c.money(0), '$0.00'); assert.equal(c.money(undefined), '');
 });
+test('the character sheet reaches the image model and is only ever added to', () => {
+  const jr = c.newJournal({ premise: 'A red-haired man quits.' });
+  assert.ok(c.picturePrompt(jr, E('a'))[1].content.includes('A red-haired man quits.'));
+  c.addLooks(jr, [{ name: 'Tom', look: 'red hair, tall' }]);
+  c.addLooks(jr, [{ name: 'Tom', look: 'brown hair' }, { name: 'Mara Lind', look: 'short black hair' }]);
+  assert.equal(jr.appearance, 'Tom: red hair, tall\nMara Lind: short black hair');
+  c.addLooks(jr, [{ name: 'tom', look: 'a scar on his chin' }], true);
+  const prompt = c.imageRequest(jr, 'Two adults at a cafe.', [], [{ name: 'Tom', look: 'brown hair' }, { name: 'Mara', look: '' }]);
+  assert.ok(prompt.includes('Tom: red hair, tall; a scar on his chin\nMara: short black hair'));
+  assert.throws(() => c.imageRequest(jr, 'A 15 year old at a cafe.'), /not requested/);
+});

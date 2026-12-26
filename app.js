@@ -242,10 +242,11 @@ function keep(j, then) {
 async function makeNotes(id) {
   const e = entry(id);
   try {
-    const n = c.parseJson(await chat(c.summaryPrompt(e), { what: 'notes', helper: true }));
+    const n = c.parseJson(await chat(c.summaryPrompt(e, journal(e.journal)), { what: 'notes', helper: true }));
     const current = entry(id);
     if (!current) return;
     if (c.weakTitle(current.title) && !c.weakTitle(c.cleanTitle(n.title))) current.title = c.cleanTitle(n.title);
+    c.addLooks(journal(current.journal), n.looks, true);
     Object.assign(current, { synopsis: String(n.synopsis || ''), changes: String(n.changes || ''), updated: c.now() });
     save();
   } catch { toast('Kept, but its notes failed. Open the entry to retry.'); }
@@ -280,7 +281,8 @@ async function makePicture(id, change = '') {
     }
     const reply = c.parseJson(await chat(c.picturePrompt(j, e, refs, change), { what: 'scene', helper: true, signal }));
     if (reply.ok === false || !reply.description) throw new Error('No picture can be made for this entry.');
-    const prompt = c.imageRequest(j, String(reply.description), refs);
+    c.addLooks(j, reply.people); save(); // remember anyone new, so later pictures match
+    const prompt = c.imageRequest(j, String(reply.description), refs, reply.people);
     $('busytext').textContent = 'Painting… this can take a minute';
     const dataUrl = p => new Promise(res => { const f = new FileReader(); f.onload = () => res(f.result); f.readAsDataURL(new Blob([p.bytes], { type: p.type })); });
     const input_references = await Promise.all(refs.map(async r => ({ type: 'image_url', image_url: { url: await dataUrl(r.pic) } })));
@@ -384,7 +386,7 @@ screens.edit = id => {
   const title = input(j.title);
   const premise = area(j.premise, { placeholder: 'A middle-aged man leaves his job, goes to Europe and meets a group of adventurous artists.' });
   const characters = area(j.characters), style = area(j.style);
-  const appearance = area(j.appearance, { placeholder: 'Tom: 52, tall, grey beard, round glasses, linen shirts.' });
+  const appearance = area(j.appearance, { rows: 6, placeholder: 'Tom: 52, tall, grey beard, round glasses.' });
   const imageStyle = input(j.imageStyle);
   const themes = input('', { placeholder: 'carpe diem, mountain climbing, bowties' });
   const words = input(j.words, { type: 'number', min: 300, max: 1000, step: 50 });
@@ -393,12 +395,13 @@ screens.edit = id => {
   show(id ? 'Edit journal' : 'New journal',
     field('Title', title), field('Premise', premise), field('Recurring characters', characters),
     field('Voice and style', style),
-    field('For pictures: what the characters look like', appearance), field('For pictures: art style', imageStyle),
+    field('Character sheet for pictures: one "Name: looks" per line. It also fills in as you go.', appearance), field('For pictures: art style', imageStyle),
     c.liveRefs(j).map(r => h('div', { className: 'card' }, picture(r.image), h('small', {}, `Reference: ${r.who}`),
       row(button('Remove reference', () => { c.setRef(j, r.image, r.who, true); j.updated = c.now(); save(); render(); cleanImages(); })))), field('Add themes (comma separated)', themes),
     field('Words per entry', words), field('Type', mode),
     row(button('Save journal', () => {
       if (!title.value.trim() || !premise.value.trim()) return toast('A title and a premise are needed.');
+      if (appearance.value.trim() !== j.appearance) j.appearanceAt = c.now();
       Object.assign(j, { title: title.value.trim(), premise: premise.value.trim(), characters: characters.value.trim(),
         style: style.value.trim(), appearance: appearance.value.trim(), imageStyle: imageStyle.value.trim(), words: Math.min(1000, Math.max(300, +words.value || 600)), mode: mode.value, updated: c.now() });
       themes.value.split(',').forEach(t => c.setTheme(j, t, 'yes'));

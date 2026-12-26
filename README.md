@@ -25,6 +25,9 @@ picture, and discarding or regenerating the text discards it. The helper model d
 model paints it. Keep, regenerate (with an optional note) or discard. A kept picture can be a reference for later
 ones (up to three per journal). Costumes and odd scenes are fine. Sexy outfits and romantic tension are fine; nudity and sex acts are not. Only invented adults are shown. They are included in Export.
 
+Each journal has a character sheet (under Edit journal), one "Name: looks" line per person. It fills in from the
+premise, character list and entries, and its words are attached to picture requests. Your wording is never rewritten.
+
 ## Spending
 The top corner shows what the last entry or picture cost and today's total for your key (UTC day). Tap it for recent
 requests. Spending records stay on the device.

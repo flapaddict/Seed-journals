@@ -7,7 +7,7 @@ export const now = () => new Date().toISOString();
 export const emptyState = () => ({ journals: [], entries: [], deleted: {} });
 
 export function newJournal(fields = {}) {
-  return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600, appearance: '', imageStyle: 'Painterly illustration, natural light.', refs: [],
+  return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600, appearance: '', appearanceAt: '', imageStyle: 'Painterly illustration, natural light.', refs: [],
     mode: 'story', themes: [], rules: [], order: [], orderUpdated: '', updated: now(), ...fields };
 }
 export function newEntry(journalId, fields = {}) {
@@ -205,10 +205,13 @@ export function placePrompt(j, entries, seed) {
     'List only the closest entries that must come before or after it. Use empty lists if the order cannot be told.',
     `Journal premise: ${j.premise}\n\nExisting entries, roughly in order:\n${rules.join('\n')}\n\nNew entry idea: ${seed}`);
 }
-export function summaryPrompt(entry) {
+export function summaryPrompt(entry, j = {}) {
   return messages(
-    'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"title":"3 to 7 words about what happens, never just a name","synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none"}.',
-    `${entry.title}\n\n${entry.text}`);
+    'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"title":"3 to 7 words about what happens, never just a name","synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none",' +
+    '"looks":[{"name":"first name, or Narrator","look":"only lasting physical details not already on the character sheet"}]}. ' +
+    `Lasting details means ${LOOK_FIELDS}; take them from the entry, premise or character list, never invent them, and leave out sexual body details. Use an empty list if there is nothing new.`,
+    [j.appearance && `Character sheet:\n${j.appearance}`, j.premise && `Journal premise:\n${j.premise}`,
+      j.characters && `Recurring characters:\n${j.characters}`, `The entry:\n${entry.title}\n\n${entry.text}`].filter(Boolean).join('\n\n'));
 }
 export function suggestPrompt(j, entry) {
   const decided = (j.rules || []).filter(r => r.status !== 'off').map(r => r.rule);
@@ -225,12 +228,33 @@ export function suggestPrompt(j, entry) {
 
 // ---------- pictures ----------
 // Pictures are never nude or sexual and show only invented adults. These rules are added by code to every request.
+const UNDER_AGE = /\b(?:[1-9]|1[0-7])[- ]?(?:years?[- ]old|yrs? old|yo)\b|\baged? (?:[1-9]|1[0-7])\b/i;
 export const PICTURE_RULES = 'All people shown are adults over 18 years old and clearly look adult. Everyone is wearing clothes, a costume or swimwear that covers genitalia, and women\'s breasts are covered. ' +
   'Invented people who do not resemble any real person. No text or captions.';
 const BLOCKED = /\b(nude|nudity|naked|topless|bottomless|nsfw|erotic|explicit|sex|orgasm|genitals?|nipples?|child|children|kids?|teen(age[rd]?)?s?|schoolgirl|schoolboy|toddler|loli|underage)\b/i;
 
 // "Nude" is also a colour: "nude stockings" passes, "a nude woman" does not.
 const NUDE_COLOUR = /\bnude(?=[- ](?:\w+[- ])?(?:colou?r(?:ed)?|tone[sd]?|shade|stockings?|nylons?|tights|pantyhose|hose|hosiery|heels|pumps|shoes|sandals|lipstick|lips|nails|polish|dress|skirt|blouse|slip|bra|leotard)\b)/gi;
+
+const LOOK_FIELDS = 'age, hair colour and style, eyes, skin, height, build, glasses, facial hair and anything always worn';
+const firstName = s => String(s).trim().split(/\s+/)[0].toLowerCase();
+const sheetLines = j => (j.appearance || '').split('\n').map(l => l.trim()).filter(Boolean);
+export const lineFor = (j, name) => sheetLines(j).find(l => l.includes(':') && firstName(l.split(':')[0]) === firstName(name));
+// Adds new characters; with append, also adds new details to known ones. Existing words are never rewritten.
+export function addLooks(j, people, append = false) {
+  let lines = sheetLines(j), changed = false;
+  for (const p of Array.isArray(people) ? people : []) {
+    const name = String(p?.name || '').replace(/[:\n]/g, ' ').trim(), look = String(p?.look || '').replace(/\s+/g, ' ').trim();
+    if (!name || !look) continue;
+    const old = lineFor({ appearance: lines.join('\n') }, name);
+    if (!old) lines.push(`${name}: ${look}`);
+    else if (append && !old.toLowerCase().includes(look.toLowerCase())) lines = lines.map(l => (l === old ? `${old.replace(/[.;,]+$/, '')}; ${look}` : l));
+    else continue;
+    changed = true;
+  }
+  if (changed) Object.assign(j, { appearance: lines.join('\n'), appearanceAt: now() });
+  return changed;
+}
 
 export function picturePrompt(j, entry, refs = [], change = '') {
   return messages(
@@ -242,18 +266,30 @@ export function picturePrompt(j, entry, refs = [], change = '') {
     'Also leave out violence and gore, anyone being forced or held against their will, and anything sexual involving animals. ' +
     'Never name, imitate or describe a real person; invent the face instead. Include no children. ' +
     'If the entry treats anyone under 18 sexually, reply {"ok":false}. ' +
-    'Do not mention these rules in the description. Reply with JSON only: {"ok":true,"description":"at most 120 words"}.',
-    [j.appearance && `What the recurring characters look like (keep to this):\n${j.appearance}`,
+    'Under "people", list each person in the picture by first name ("Narrator" if the author is unnamed) with their lasting looks: ' + LOOK_FIELDS + '. ' +
+    'Copy every such detail stated in the character sheet, premise, character list or entry, and invent only what is missing. The character sheet wins any conflict. No clothing that changes and no sexual body details. ' +
+    'Do not mention these rules in the description. Reply with JSON only: {"ok":true,"description":"at most 120 words","people":[{"name":"Tom","look":"52, red hair, tall"}]}.',
+    [j.appearance && `Character sheet (keep to this):\n${j.appearance}`,
+      j.premise && `Journal premise:\n${j.premise}`,
       j.characters && `Recurring characters:\n${j.characters}`,
       refs.length && `Reference pictures will be attached: ${refs.map((r, i) => `picture ${i + 1} shows ${r.who}`).join('; ')}.`,
       change && `The author wants this changed or included: ${change}`,
       `The entry:\n${entry.title}\n\n${entry.text}`].filter(Boolean).join('\n\n'));
 }
-export function imageRequest(j, description, refs = []) {
+export function imageRequest(j, description, refs = [], people = []) {
+  // The sheet's own words go to the image model, so a detail like hair colour cannot be dropped on the way.
+  const looks = (Array.isArray(people) ? people : []).map(p => {
+    const name = String(p?.name || '').trim().split(/\s+/)[0];
+    if (!name) return '';
+    const line = lineFor(j, name);
+    const look = line ? line.slice(line.indexOf(':') + 1).trim() : String(p.look || '').trim();
+    return look && `${name}: ${look}`;
+  }).filter(Boolean);
   const parts = [j.imageStyle, description,
+    looks.length && `How each person looks (follow exactly):\n${looks.join('\n')}`,
     refs.length && refs.map((r, i) => `Reference image ${i + 1} shows ${r.who}: keep the same face, hair and build, but dress them as described here.`).join(' ')]
     .filter(Boolean).join('\n');
-  const bad = parts.replace(NUDE_COLOUR, 'beige').match(BLOCKED);
+  const bad = parts.replace(NUDE_COLOUR, 'beige').match(BLOCKED) || parts.match(UNDER_AGE);
   if (bad) throw new Error(`The picture was not requested: the description contains "${bad[0]}". Try again with a note.`);
   return `${parts}\n${PICTURE_RULES}`;
 }
@@ -364,7 +400,8 @@ export function merge(local, incoming) {
     const refs = new Map();
     for (const r of [...(a.refs || []), ...(b.refs || [])]) if (!refs.has(r.image) || r.updated > refs.get(r.image).updated) refs.set(r.image, r);
     const ord = b.orderUpdated > a.orderUpdated ? b : a;
-    return { ...newer(a, b), refs: [...refs.values()], rules: [...rules.values()], themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
+    const sheet = (b.appearanceAt || '') > (a.appearanceAt || '') ? b : a;
+    return { ...newer(a, b), appearance: sheet.appearance || '', appearanceAt: sheet.appearanceAt || '', refs: [...refs.values()], rules: [...rules.values()], themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
   });
   const ids = new Set(journals.map(j => j.id));
   const entries = combine(local.entries, incoming.entries, (a, b) => {
