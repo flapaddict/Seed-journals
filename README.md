@@ -1,2 +1,30 @@
-# Seed-journals
-Creative writing harness
+# Journals
+
+A phone-friendly web app for writing fictional journal entries with a model on OpenRouter. No server and no build step.
+
+## Put it online
+1. Upload these files to the root of a public GitHub repository.
+2. In the repository: Settings, Pages, "Deploy from a branch", branch `main`, folder `/ (root)`.
+3. After a minute or two, open `https://<your-name>.github.io/<repository>/` in Chrome.
+4. On the phone, use Chrome's menu, "Add to Home screen".
+
+## Set it up
+Create an OpenRouter key with a spending limit just for this app. Enter it in Settings with a writing model ID.
+The optional helper model handles timing suggestions, notes and themes.
+
+The key is kept in the browser. Other pages on the same `github.io` account address can read browser storage, so only host your own pages there.
+
+## Laptop and phone
+Each device keeps its own copy. Export on one, move the zip across (Drive, email, cable) and Import on the other.
+Import merges: new items are added, the newer version of an edited entry wins, and deletions carry over.
+If the same entry was edited on both devices, only the newer edit is kept. Device clocks decide which is newer.
+
+The zip holds one markdown file per entry. It never contains your key. Export now and then as a backup.
+
+## What is sent
+Every request includes "All characters described are over 18 years old." A new entry also gets the premise,
+characters, style, themes, your seed, and short notes on other entries. Continue and precede also send the full
+text of the entry you started from.
+
+## Tests
+`node --test tests/*.mjs`

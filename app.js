@@ -1,0 +1,380 @@
+import * as c from './core.js';
+
+const API = 'https://openrouter.ai/api/v1';
+const $ = id => document.getElementById(id);
+
+// ---------- storage ----------
+const db = await new Promise((res, rej) => {
+  const r = indexedDB.open('seed-journals', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('kv');
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+const stored = await new Promise((res, rej) => {
+  const r = db.transaction('kv').objectStore('kv').get('state');
+  r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+});
+let state = stored || c.emptyState();
+state.drafts ||= {};
+function save() {
+  const tx = db.transaction('kv', 'readwrite');
+  tx.objectStore('kv').put(state, 'state');
+  tx.onerror = tx.onabort = () => toast('Could not save. Is the phone out of storage?');
+}
+let settings = {};
+try { settings = JSON.parse(localStorage.getItem('seed-journals') || '{}'); } catch {}
+navigator.storage?.persist?.().catch(() => {});
+
+const journal = id => state.journals.find(j => j.id === id);
+const entriesOf = id => state.entries.filter(e => e.journal === id);
+const entry = id => state.entries.find(e => e.id === id);
+
+// ---------- DOM ----------
+function h(tag, props = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) el[k] = v;
+    else if (k in el) el[k] = v;
+    else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(Infinity).filter(x => x || x === 0));
+  return el;
+}
+const button = (label, onclick, cls = '') => h('button', { type: 'button', className: cls, onclick }, label);
+const row = (...b) => h('div', { className: 'row' }, ...b);
+function field(label, el) { el.id ||= 'f' + c.uid(); return [h('label', { htmlFor: el.id }, label), el]; }
+const input = (value, props = {}) => h('input', { value, ...props });
+const area = (value, props = {}) => h('textarea', { value, ...props });
+
+let toastTimer;
+function toast(message) {
+  $('toast').textContent = message; $('toast').classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('on'), 4000);
+}
+
+let stack = [['home']];
+const screens = {};
+function render() {
+  const [name, ...args] = stack.at(-1);
+  $('view').replaceChildren();
+  $('back').hidden = stack.length === 1;
+  screens[name](...args);
+}
+function go(...screen) { stack.push(screen); history.pushState(null, ''); render(); scrollTo(0, 0); }
+// Android's back button walks back through the screens.
+addEventListener('popstate', () => { if (stack.length > 1) stack.pop(); render(); });
+$('back').onclick = () => history.back();
+const show = (title, ...kids) => { $('heading').textContent = title; $('view').append(...kids.flat(Infinity).filter(Boolean)); };
+
+// ---------- model calls ----------
+let abort = null;
+async function busy(label, work) {
+  if (abort) return toast('Still working on the last request.');
+  abort = new AbortController();
+  $('busytext').textContent = label; $('busy').hidden = false;
+  try { return await work(abort.signal); }
+  catch (e) { if (e.name !== 'AbortError') toast(e.message); }
+  finally { abort = null; $('busy').hidden = true; }
+}
+$('cancel').onclick = () => abort?.abort();
+
+async function chat(messages, { helper = false, signal, temperature } = {}) {
+  const model = (helper && settings.helper) || settings.model;
+  if (!settings.key || !model) throw new Error('Add your OpenRouter key and model in Settings first.');
+  let convo = messages, out = '';
+  for (let i = 0; i < 3; i++) {
+    const r = await fetch(`${API}/chat/completions`, {
+      method: 'POST', signal,
+      headers: { Authorization: `Bearer ${settings.key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages: convo, max_tokens: 4000,
+        temperature: helper ? 0.3 : (temperature ?? 0.9), seed: Math.floor(Math.random() * 1e9) }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || data.error) {
+      const hint = { 401: 'Check your key.', 402: 'Out of credits.', 429: 'Rate limited, try again shortly.' }[r.status];
+      throw new Error(hint || data.error?.message || `Request failed (${r.status}).`);
+    }
+    const choice = data.choices?.[0], piece = choice?.message?.content || '';
+    out += piece;
+    if (choice?.finish_reason !== 'length' || !piece) break;
+    convo = [...convo, { role: 'assistant', content: piece },
+      { role: 'user', content: 'Continue exactly where you stopped, without repeating anything.' }];
+  }
+  if (!out.trim()) throw new Error('The model returned nothing. It may have declined; try another seed or model.');
+  return out;
+}
+
+// ---------- writing ----------
+const draftOf = jid => (state.drafts[jid] ||= { seed: '' });
+
+async function write(j, plan) {
+  await busy('Writing…', async signal => {
+    const source = plan.sourceId && entry(plan.sourceId);
+    const full = { ...plan, source };
+    const text = await chat(c.writePrompt(j, entriesOf(j.id), full), { signal });
+    Object.assign(draftOf(j.id), { plan: { ...plan, angle: undefined }, result: c.splitEntry(text), placing: null });
+    save(); render(); scrollTo(0, 0);
+  });
+}
+
+async function start(j) {
+  const d = draftOf(j.id), seed = d.seed.trim(), list = entriesOf(j.id);
+  if (d.source) {
+    const rules = c.neighborRules(list, d.source.id, d.source.direction);
+    return write(j, { seed, ...rules, sourceId: d.source.id, direction: d.source.direction });
+  }
+  if (!seed) return toast('Write a seed for this entry first.');
+  if (j.mode === 'episodic' || !list.length) return write(j, { seed, after: [], before: [] });
+  let proposal = { after: [], before: [], reason: '' };
+  const ok = await busy('Finding its place in the timeline…', async signal => {
+    try {
+      const p = c.parseJson(await chat(c.placePrompt(j, list, seed), { helper: true, signal }));
+      const known = ids => (Array.isArray(ids) ? ids.filter(id => list.some(e => e.id === id)) : []);
+      proposal = { after: known(p.after), before: known(p.before), reason: String(p.reason || '') };
+      if (c.makesLoop(list, proposal.after, proposal.before)) proposal = { after: [], before: [], reason: 'The suggestion contradicted itself. Please choose.' };
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      proposal.reason = `Could not suggest a place (${e.message}). Please choose, or leave it unplaced.`;
+    }
+    return true;
+  });
+  if (ok) { d.placing = proposal; save(); render(); }
+}
+
+// Two checklists for "after" and "before". `value` is edited in place.
+function rulePicker(j, value, skipId) {
+  const list = c.sortTimeline(entriesOf(j.id), j.order).order.filter(e => e.id !== skipId);
+  return ['after', 'before'].map(key => {
+    const summary = h('summary');
+    const label = () => { summary.textContent = `Comes ${key}: ` + (list.filter(e => value[key].includes(e.id)).map(e => e.title).join(', ') || 'nothing set'); };
+    label();
+    return h('details', {}, summary, list.map(e => h('label', { className: 'check' },
+      h('input', { type: 'checkbox', checked: value[key].includes(e.id), onchange: ev => {
+        value[key] = ev.target.checked ? [...value[key], e.id] : value[key].filter(i => i !== e.id); label();
+      } }), e.title)));
+  });
+}
+
+function keep(j, then) {
+  const d = draftOf(j.id);
+  if (!d.result) return;
+  const { plan, result } = d;
+  const e = c.newEntry(j.id, { ...result, seed: plan.seed, after: plan.after, before: plan.before });
+  state.entries.push(e);
+  state.drafts[j.id] = { seed: '' };
+  if (then) state.drafts[j.id].source = { id: e.id, direction: then };
+  save(); render(); scrollTo(0, 0);
+  toast('Kept.');
+  makeNotes(e.id);
+}
+// Continuity notes are made in the background; the entry is safe even if this fails.
+async function makeNotes(id) {
+  const e = entry(id);
+  try {
+    const n = c.parseJson(await chat(c.summaryPrompt(e), { helper: true }));
+    const current = entry(id);
+    if (!current) return;
+    Object.assign(current, { synopsis: String(n.synopsis || ''), changes: String(n.changes || ''), updated: c.now() });
+    save();
+  } catch { toast('Kept, but its notes failed. Open the entry to retry.'); }
+}
+
+// ---------- screens ----------
+screens.home = () => {
+  const file = h('input', { type: 'file', accept: '.zip', hidden: true, onchange: ev => importFile(ev.target.files[0]) });
+  show('Journals',
+    !settings.key && h('div', { className: 'card' }, 'To begin, add your OpenRouter key and a model.', row(button('Open settings', () => go('settings'), 'pri'))),
+    state.journals.map(j => h('button', { className: 'card', onclick: () => go('journal', j.id) },
+      h('strong', {}, j.title), h('small', {}, `${entriesOf(j.id).length} entries · ${j.mode === 'story' ? 'story' : 'episodic'}`))),
+    row(button('New journal', () => go('edit'), 'pri')),
+    row(button('Export', exportAll), button('Import', () => file.click()), button('Settings', () => go('settings'))),
+    file);
+};
+
+screens.settings = () => {
+  const key = input(settings.key || '', { type: 'password', autocomplete: 'off' });
+  const list = h('datalist', { id: 'models' });
+  const model = input(settings.model || '', { autocomplete: 'off' }); model.setAttribute('list', 'models');
+  const helper = input(settings.helper || '', { autocomplete: 'off' }); helper.setAttribute('list', 'models');
+  fetch(`${API}/models`).then(r => r.json()).then(j => list.append(...j.data.map(m => h('option', { value: m.id })))).catch(() => {});
+  show('Settings',
+    field('OpenRouter API key (stored only in this browser)', key),
+    field('Writing model', model),
+    field('Helper model for timing, notes and themes (optional)', helper),
+    h('small', { className: 'mut' }, 'A mainstream model is often better at the helper jobs. Blank means use the writing model.'),
+    list,
+    row(button('Save', () => {
+      settings = { key: key.value.trim(), model: model.value.trim(), helper: helper.value.trim() };
+      try { localStorage.setItem('seed-journals', JSON.stringify(settings)); toast('Saved.'); history.back(); }
+      catch { toast('Could not save settings.'); }
+    }, 'pri')));
+};
+
+screens.edit = id => {
+  const j = id ? journal(id) : c.newJournal({ title: '' });
+  const title = input(j.title);
+  const premise = area(j.premise, { placeholder: 'A middle-aged man leaves his job, goes to Europe and meets a group of adventurous artists.' });
+  const characters = area(j.characters), style = area(j.style);
+  const themes = input('', { placeholder: 'carpe diem, mountain climbing, bowties' });
+  const words = input(j.words, { type: 'number', min: 300, max: 1000, step: 50 });
+  const mode = h('select', {}, h('option', { value: 'story' }, 'Story: entries have a place in time'), h('option', { value: 'episodic' }, 'Episodic: like a sitcom'));
+  mode.value = j.mode;
+  show(id ? 'Edit journal' : 'New journal',
+    field('Title', title), field('Premise', premise), field('Recurring characters', characters),
+    field('Voice and style', style), field('Add themes (comma separated)', themes),
+    field('Words per entry', words), field('Type', mode),
+    row(button('Save journal', () => {
+      if (!title.value.trim() || !premise.value.trim()) return toast('A title and a premise are needed.');
+      Object.assign(j, { title: title.value.trim(), premise: premise.value.trim(), characters: characters.value.trim(),
+        style: style.value.trim(), words: Math.min(1000, Math.max(300, +words.value || 600)), mode: mode.value, updated: c.now() });
+      themes.value.split(',').forEach(t => c.setTheme(j, t, 'yes'));
+      if (!id) state.journals.push(j);
+      save();
+      if (id) return history.back();
+      stack[stack.length - 1] = ['journal', j.id]; render();
+    }, 'pri')),
+    id && row(button('Delete journal', () => {
+      if (!confirm(`Delete "${j.title}" and all its entries?`)) return;
+      const stamp = c.now();
+      entriesOf(id).forEach(e => { state.deleted[e.id] = stamp; });
+      state.deleted[id] = stamp;
+      state.entries = state.entries.filter(e => e.journal !== id);
+      state.journals = state.journals.filter(x => x.id !== id);
+      delete state.drafts[id];
+      save(); stack = [['home']]; render();
+    })));
+};
+
+screens.journal = jid => {
+  const j = journal(jid);
+  if (!j) { stack = [['home']]; return render(); }
+  const d = draftOf(jid);
+  const { order, looped } = c.sortTimeline(entriesOf(jid), j.order);
+  let top;
+  if (d.result) {
+    top = [h('div', { className: 'card' }, h('h2', {}, d.result.title), h('div', { className: 'prose' }, d.result.text)),
+      row(button('Keep', () => keep(j), 'pri'),
+        button('Regenerate', () => write(j, { ...d.plan, angle: c.randomAngle() })),
+        button('Save themes', () => suggestThemes(j, d.result))),
+      row(button('Keep, then precede', () => keep(j, 'precede')), button('Keep, then continue', () => keep(j, 'continue')),
+        button('Discard', () => { if (confirm('Discard this draft?')) { delete d.result; save(); render(); } }))];
+  } else if (d.placing) {
+    top = [h('div', { className: 'card' }, h('strong', {}, 'Where does this entry go?'), h('small', {}, d.placing.reason), rulePicker(j, d.placing)),
+      row(button('Write it', () => {
+        const { after, before } = d.placing;
+        if (c.makesLoop(entriesOf(jid), after, before)) return toast('Those rules make a loop. Change one.');
+        write(j, { seed: d.seed.trim(), after, before });
+      }, 'pri'),
+      button('Leave unplaced', () => write(j, { seed: d.seed.trim(), after: [], before: [] })),
+      button('Cancel', () => { d.placing = null; render(); }))];
+  } else {
+    const src = d.source && entry(d.source.id);
+    if (!src) delete d.source;
+    const seed = area(d.seed, { placeholder: src ? 'Optional: what happens?' : 'What happens in this entry?', oninput: ev => { d.seed = ev.target.value; save(); } });
+    top = [src && h('div', { className: 'card' }, `${d.source.direction === 'continue' ? 'Continuing' : 'Preceding'}: ${src.title}`,
+        row(button('Cancel', () => { delete d.source; save(); render(); }))),
+      field('Seed for a new entry', seed),
+      row(button('Write entry', () => start(j), 'pri'))];
+  }
+  const move = (i, step) => {
+    const ids = order.map(e => e.id), a = Math.min(i, i + step), b = a + 1;
+    if (a < 0 || b >= ids.length) return;
+    if (c.graph(entriesOf(jid)).next.get(ids[a]).has(ids[b])) return toast('A timing rule keeps those two in this order.');
+    [ids[a], ids[b]] = [ids[b], ids[a]];
+    j.order = ids; j.orderUpdated = c.now(); save(); render();
+  };
+  show(j.title, top,
+    h('h2', {}, j.mode === 'story' ? 'Timeline' : 'Episodes'),
+    looped.size > 0 && h('p', { className: 'warn' }, 'Some timing rules contradict each other. Open a marked entry and change one.'),
+    !order.length && h('p', { className: 'mut' }, 'No entries yet.'),
+    order.map((e, i) => h('div', { className: 'entry' },
+      h('button', { className: 'card', onclick: () => go('entry', e.id) },
+        h('strong', {}, (looped.has(e.id) ? '⚠ ' : '') + e.title),
+        h('small', {}, e.synopsis || e.text.slice(0, 110) + '…')),
+      j.mode === 'story' && h('div', { className: 'moves' },
+        h('button', { onclick: () => move(i, -1), disabled: i === 0, ariaLabel: 'Move earlier' }, '↑'),
+        h('button', { onclick: () => move(i, 1), disabled: i === order.length - 1, ariaLabel: 'Move later' }, '↓')))),
+    row(button('Themes', () => go('themes', jid)), button('Edit journal', () => go('edit', jid))));
+};
+
+screens.entry = id => {
+  const e = entry(id);
+  if (!e) { show('Entry', h('p', {}, 'This entry is gone.')); return; }
+  const j = journal(e.journal);
+  const g = c.graph(entriesOf(j.id));
+  const rules = { after: [...g.prev.get(id)], before: [...g.next.get(id)] };
+  const link = direction => () => { draftOf(j.id).source = { id, direction }; delete draftOf(j.id).result; draftOf(j.id).placing = null; save(); history.back(); };
+  const guard = direction => () => { if (!draftOf(j.id).result || confirm('This replaces the draft you have not kept. Go on?')) link(direction)(); };
+  const title = input(e.title), text = area(e.text, { rows: 12 }), synopsis = area(e.synopsis), changes = area(e.changes);
+  show(e.title,
+    h('div', { className: 'prose' }, e.text),
+    row(button('Precede', guard('precede')), button('Continue', guard('continue'), 'pri'), button('Save themes', () => suggestThemes(j, e))),
+    j.mode === 'story' && h('details', {}, h('summary', {}, 'Timing'), rulePicker(j, rules, id),
+      row(button('Save timing', () => {
+        // Rules may be stored on the other entry, so replace those too.
+        if (c.makesLoop(entriesOf(j.id), rules.after, rules.before, id)) return toast('Those rules make a loop. Change one.');
+        const stamp = c.now();
+        for (const o of entriesOf(j.id)) if (o.id !== id && (o.after.includes(id) || o.before.includes(id))) {
+          o.after = o.after.filter(x => x !== id); o.before = o.before.filter(x => x !== id); o.updated = stamp;
+        }
+        Object.assign(e, rules, { updated: stamp }); save(); toast('Timing saved.'); render();
+      }))),
+    h('details', {}, h('summary', {}, 'Edit entry and notes'),
+      field('Title', title), field('Text', text), field('Synopsis sent to the writer', synopsis), field('Lasting changes', changes),
+      row(button('Save changes', () => {
+        Object.assign(e, { title: title.value.trim() || 'Untitled entry', text: text.value, synopsis: synopsis.value.trim(), changes: changes.value.trim(), updated: c.now() });
+        save(); render(); toast('Saved.');
+      }), button('Remake notes', async () => { await busy('Making notes…', () => makeNotes(id)); render(); }))),
+    row(button('Delete entry', () => { if (confirm('Delete this entry?')) { c.removeEntry(state, id); save(); history.back(); } })));
+};
+
+screens.themes = jid => {
+  const j = journal(jid);
+  const add = input('', { placeholder: 'Add a theme' });
+  const group = (label, status) => {
+    const list = j.themes.filter(t => t.status === status);
+    return [h('h2', {}, label), list.length ? h('div', {}, list.map(t => button(`${t.name} ✕`, () => {
+      c.setTheme(j, t.name, 'off'); save(); render();
+    }, 'chip' + (status === 'exclude' ? ' no' : '')))) : h('p', { className: 'mut' }, 'None.')];
+  };
+  const put = status => () => { c.setTheme(j, add.value, status); save(); render(); };
+  show('Themes', add, row(button('Use it', put('yes'), 'pri'), button('Exclude it', put('exclude'))),
+    group('In use', 'yes'), group('Excluded', 'exclude'));
+};
+
+async function suggestThemes(j, source) {
+  await busy('Looking for themes…', async signal => {
+    const found = c.parseJson(await chat(c.themePrompt(j, source), { helper: true, signal }));
+    const seen = new Set(j.themes.map(t => t.name.toLowerCase()));
+    const queue = (Array.isArray(found) ? found : []).filter(t => typeof t === 'string' && !seen.has(t.trim().toLowerCase())).slice(0, 8);
+    if (!queue.length) return toast('No new themes found.');
+    go('review', j.id, queue);
+  });
+}
+screens.review = (jid, queue) => {
+  const name = queue[0];
+  if (!name) return show('Save themes', h('p', { className: 'big' }, 'Done.'), row(button('Done', () => history.back(), 'pri')));
+  const answer = status => () => { if (status) { c.setTheme(journal(jid), name, status); save(); } queue.shift(); render(); };
+  show('Save themes', h('p', { className: 'big' }, `Save theme: ${name}?`),
+    row(button('Yes', answer('yes'), 'pri'), button('No', answer()), button('Exclude', answer('exclude'))));
+};
+
+// ---------- export / import ----------
+function exportAll() {
+  if (!state.journals.length) return toast('Nothing to export yet.');
+  const url = URL.createObjectURL(new Blob([c.zip(c.toFiles(state))], { type: 'application/zip' }));
+  h('a', { href: url, download: `journals-${new Date().toLocaleDateString('en-CA')}.zip` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+async function importFile(file) {
+  if (!file) return;
+  try {
+    const incoming = c.fromFiles(await c.unzip(new Uint8Array(await file.arrayBuffer())));
+    const { state: merged, count } = c.merge(state, incoming);
+    state = { ...merged, drafts: state.drafts };
+    save(); render();
+    toast(`Imported: ${count.added} new, ${count.updated} updated, ${count.removed} removed.`);
+  } catch (e) { toast(`Import failed: ${e.message}`); }
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+render();

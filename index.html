@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https://openrouter.ai">
+<meta name="theme-color" content="#2b2622">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Journals</title>
+</head>
+<body>
+<header><button id="back" hidden aria-label="Back">‹</button><h1 id="heading">Journals</h1></header>
+<main id="view"></main>
+<div id="busy" hidden><span id="busytext"></span><button id="cancel">Cancel</button></div>
+<div id="toast" role="status"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

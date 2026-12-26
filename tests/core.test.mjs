@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as c from '../core.js';
+
+const j = c.newJournal({ premise: 'A man quits.' });
+const E = (id, f = {}) => c.newEntry(j.id, { id, title: id, synopsis: 'syn-' + id, text: 'text ' + id, ...f });
+
+test('entries written out of order sort by their rules', () => {
+  const death = E('death'), quit = E('quit', { before: ['death'] }), mid = E('mid', { after: ['quit'], before: ['death'] });
+  assert.deepEqual(c.sortTimeline([death, quit, mid]).order.map(e => e.id), ['quit', 'mid', 'death']);
+});
+test('loops are refused and flagged', () => {
+  const a = E('a'), b = E('b', { after: ['a'] });
+  assert.equal(c.makesLoop([a, b], ['b'], ['a']), true);
+  assert.equal(c.makesLoop([a, b], ['a'], ['b']), false);
+  assert.equal(c.sortTimeline([{ ...a, after: ['b'] }, b]).looped.size, 2);
+});
+test('past, future and unknown are separated in the prompt', () => {
+  const list = [E('a'), E('z', { after: ['a'] }), E('u')];
+  const [sys, user] = c.writePrompt(j, list, { seed: 's', after: ['a'], before: ['z'] });
+  assert.ok(sys.content.endsWith(c.AGE_LINE));
+  const [past, future, unknown] = user.content.split(/## (?=Happens later|Timing unknown)/);
+  assert.ok(past.includes('syn-a') && future.includes('syn-z') && unknown.includes('syn-u'));
+  assert.ok(!user.content.includes('text a'), 'full text of old entries is not sent');
+});
+test('every request carries the age line', () => {
+  for (const m of [c.placePrompt(j, [], 's'), c.summaryPrompt(E('a')), c.themePrompt(j, E('a'))]) assert.ok(m[0].content.includes(c.AGE_LINE));
+});
+test('continue and precede insert directly beside an entry', () => {
+  const list = [E('a'), E('b', { after: ['a'] })];
+  assert.deepEqual(c.neighborRules(list, 'a', 'continue'), { after: ['a'], before: ['b'] });
+  assert.deepEqual(c.neighborRules(list, 'b', 'precede'), { after: ['a'], before: ['b'] });
+});
+test('deleting a middle entry keeps the order around it', () => {
+  const s = { journals: [j], deleted: {}, entries: [E('a'), E('b', { after: ['a'] }), E('c', { after: ['b'] })] };
+  c.removeEntry(s, 'b');
+  assert.deepEqual(s.entries.find(e => e.id === 'c').after, ['a']);
+});
+test('export to zip and import is lossless', async () => {
+  const jj = { ...j, themes: [{ name: 'bowties', status: 'yes', updated: c.now() }] };
+  const s = { journals: [jj], entries: [E('a', { text: '---\nlooks like a header\n\ncafé ☕' })], deleted: { x: c.now() } };
+  assert.deepEqual(c.fromFiles(await c.unzip(c.zip(c.toFiles(s)))), s);
+});
+test('import merges both devices and respects deletions', () => {
+  const t = n => `2026-01-0${n}T00:00:00Z`;
+  const base = { ...j, updated: t(1), themes: [] };
+  const laptop = { journals: [{ ...base, themes: [{ name: 'A', status: 'yes', updated: t(2) }] }], entries: [E('a', { updated: t(1) }), E('b', { updated: t(1) })], deleted: {} };
+  const phone = { journals: [{ ...base, themes: [{ name: 'B', status: 'exclude', updated: t(3) }] }], entries: [E('a', { updated: t(3), text: 'newer' }), E('p', { updated: t(2) })], deleted: { b: t(2) } };
+  const { state, count } = c.merge(laptop, phone);
+  assert.deepEqual(state.entries.map(e => e.id).sort(), ['a', 'p']);
+  assert.equal(state.entries.find(e => e.id === 'a').text, 'newer');
+  assert.equal(state.journals[0].themes.length, 2);
+  assert.deepEqual(count, { added: 1, updated: 1, removed: 1 });
+});
+test('model replies are tolerated when messy', () => {
+  assert.deepEqual(c.parseJson('Sure!\n```json\n["a"]\n```'), ['a']);
+  assert.deepEqual(c.splitEntry('# Day One\n\nHello.'), { title: 'Day One', text: 'Hello.' });
+});

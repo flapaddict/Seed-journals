@@ -1,0 +1,330 @@
+// Pure logic: data model, timeline, prompts, merge, markdown and zip. No DOM, so Node can test it.
+export const AGE_LINE = 'All characters described are over 18 years old.';
+
+export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+export const now = () => new Date().toISOString();
+
+export const emptyState = () => ({ journals: [], entries: [], deleted: {} });
+
+export function newJournal(fields = {}) {
+  return { id: uid(), title: 'Untitled journal', premise: '', characters: '', style: '', words: 600,
+    mode: 'story', themes: [], order: [], orderUpdated: '', updated: now(), ...fields };
+}
+export function newEntry(journalId, fields = {}) {
+  return { id: uid(), journal: journalId, title: '', text: '', seed: '', synopsis: '', changes: '',
+    after: [], before: [], created: now(), updated: now(), ...fields };
+}
+
+// ---------- timeline ----------
+// An edge a -> b means "a happens before b". Rules are stored on either entry.
+export function graph(entries) {
+  const next = new Map(entries.map(e => [e.id, new Set()]));
+  const prev = new Map(entries.map(e => [e.id, new Set()]));
+  const add = (a, b) => { if (next.has(a) && next.has(b) && a !== b) { next.get(a).add(b); prev.get(b).add(a); } };
+  for (const e of entries) {
+    for (const a of e.after) add(a, e.id);
+    for (const b of e.before) add(e.id, b);
+  }
+  return { next, prev };
+}
+function reach(map, start) {
+  const seen = new Set(), stack = [...start];
+  while (stack.length) {
+    const id = stack.pop();
+    if (seen.has(id) || !map.has(id)) continue;
+    seen.add(id); stack.push(...map.get(id));
+  }
+  return seen;
+}
+// Would these rules create a loop? True if something in `before` already leads to something in `after`.
+export function makesLoop(entries, after, before, selfId) {
+  const others = entries.filter(e => e.id !== selfId)
+    .map(e => ({ ...e, after: e.after.filter(i => i !== selfId), before: e.before.filter(i => i !== selfId) }));
+  const down = reach(graph(others).next, before);
+  return after.some(a => down.has(a));
+}
+// Ordering that obeys the rules; `preferred` breaks ties. Entries caught in a loop are reported.
+export function sortTimeline(entries, preferred = []) {
+  const { next, prev } = graph(entries);
+  const pos = new Map(preferred.map((id, i) => [id, i]));
+  const byId = new Map(entries.map(e => [e.id, e]));
+  const rank = id => pos.has(id) ? pos.get(id) : preferred.length + 1;
+  const cmp = (a, b) => rank(a) - rank(b) || byId.get(a).created.localeCompare(byId.get(b).created);
+  const waiting = new Map(entries.map(e => [e.id, prev.get(e.id).size]));
+  const ready = entries.filter(e => !waiting.get(e.id)).map(e => e.id);
+  const out = [];
+  while (ready.length) {
+    ready.sort(cmp);
+    const id = ready.shift();
+    out.push(id);
+    for (const n of next.get(id)) { waiting.set(n, waiting.get(n) - 1); if (!waiting.get(n)) ready.push(n); }
+  }
+  const looped = entries.map(e => e.id).filter(id => !out.includes(id)).sort(cmp);
+  return { order: [...out, ...looped].map(id => byId.get(id)), looped: new Set(looped) };
+}
+// Split other entries into past / future / unordered, relative to a new entry's rules.
+export function relate(entries, after, before, preferred = []) {
+  const { next, prev } = graph(entries);
+  const past = reach(prev, after), future = reach(next, before);
+  const sorted = sortTimeline(entries, preferred).order;
+  return {
+    past: sorted.filter(e => past.has(e.id)),
+    future: sorted.filter(e => future.has(e.id) && !past.has(e.id)),
+    unordered: sorted.filter(e => !past.has(e.id) && !future.has(e.id)),
+  };
+}
+// "Continue" and "precede" slot the new entry directly beside an existing one.
+export function neighborRules(entries, id, direction) {
+  const { next, prev } = graph(entries);
+  return direction === 'continue'
+    ? { after: [id], before: [...next.get(id)] }
+    : { after: [...prev.get(id)], before: [id] };
+}
+// Delete an entry but keep the order that ran through it.
+export function removeEntry(state, id) {
+  const gone = state.entries.find(e => e.id === id);
+  if (!gone) return state;
+  const mine = state.entries.filter(e => e.journal === gone.journal);
+  const { next, prev } = graph(mine);
+  const stamp = now();
+  state.entries = state.entries.filter(e => e.id !== id).map(e => {
+    if (e.journal !== gone.journal) return e;
+    const wasNext = next.get(id).has(e.id), wasPrev = prev.get(id).has(e.id);
+    if (!wasNext && !wasPrev) return e;
+    const after = new Set(e.after), before = new Set(e.before);
+    after.delete(id); before.delete(id);
+    if (wasNext) prev.get(id).forEach(p => after.add(p));
+    return { ...e, after: [...after], before: [...before], updated: stamp };
+  });
+  state.deleted[id] = stamp;
+  return state;
+}
+
+// ---------- prompts ----------
+const ANGLES = [
+  'Open on a small physical detail.', 'Let a conversation carry most of the entry.',
+  'Set it at an unexpected time of day.', 'Start in the middle of something already going wrong.',
+  'Let the narrator be writing about something they are avoiding.', 'Bring in a minor character who changes the mood.',
+  'Make the humor a little sharper.', 'Slow down and stay with one moment.',
+  'Include a small surprise the narrator did not see coming.', 'End on something unresolved.',
+];
+export const randomAngle = () => ANGLES[Math.floor(Math.random() * ANGLES.length)];
+
+const short = (s, n) => (s.length > n ? s.slice(0, n).trimEnd() + '…' : s);
+const note = (e, brief) => {
+  const body = e.synopsis || short(e.text.replace(/\s+/g, ' '), 200);
+  return `- ${e.title || 'Entry'}: ${brief ? short(body, 110) : body}${!brief && e.changes ? ` (${e.changes})` : ''}`;
+};
+// Near entries are sent in full synopsis, distant ones shortened, very distant ones dropped.
+const block = (title, list, nearestLast = true) => {
+  if (!list.length) return '';
+  const near = nearestLast ? list.slice(-12) : list.slice(0, 12);
+  const far = nearestLast ? list.slice(-40, -12) : list.slice(12, 30);
+  const lines = nearestLast ? [...far.map(e => note(e, true)), ...near.map(e => note(e))]
+    : [...near.map(e => note(e)), ...far.map(e => note(e, true))];
+  return `## ${title}\n${lines.join('\n')}`;
+};
+const themeList = (j, status) => j.themes.filter(t => t.status === status).map(t => t.name);
+
+function background(j) {
+  return [
+    `## Journal premise\n${j.premise}`,
+    j.characters && `## Recurring characters\n${j.characters}`,
+    j.style && `## Voice and style\n${j.style}`,
+    themeList(j, 'yes').length && `## Themes to draw on (use a few where they fit, not all at once)\n${themeList(j, 'yes').join(', ')}`,
+    themeList(j, 'exclude').length && `## Do not use these\n${themeList(j, 'exclude').join(', ')}`,
+  ].filter(Boolean).join('\n\n');
+}
+const messages = (system, user) => [{ role: 'system', content: `${system}\n\n${AGE_LINE}` }, { role: 'user', content: user }];
+
+// plan = { seed, after, before, source, direction, angle }
+export function writePrompt(j, entries, plan) {
+  const system = 'You write entries for a fictional journal, for entertainment. Write in the first person as the journal\'s author. ' +
+    'You may mention people, places and events as if from earlier entries that were never written. The entry can sit in the middle of a story and needs no neat beginning or ending. ' +
+    'Output only a short title on the first line, a blank line, then the entry. No commentary.\n\n' + background(j);
+  const parts = [];
+  if (j.mode === 'episodic') {
+    const recent = [...entries].sort((a, b) => a.created.localeCompare(b.created));
+    parts.push(block('Earlier episodes (for running jokes and consistency; this entry stands alone)', recent));
+  } else {
+    const r = relate(entries, plan.after, plan.before, j.order);
+    parts.push(block('Already happened (the narrator remembers this)', r.past));
+    parts.push(block('Happens later (do not contradict it; the narrator does not know it yet)', r.future, false));
+    parts.push(block('Timing unknown (do not depend on these or contradict them)', r.unordered.slice(-10)));
+  }
+  if (plan.source) {
+    const how = plan.direction === 'continue' ? 'Write the next entry, following on from this one'
+      : 'Write the entry that came just before this one, leading up to it';
+    parts.push(`## ${how}\n${plan.source.title}\n\n${plan.source.text}`);
+  }
+  parts.push(plan.seed ? `## This entry\n${plan.seed}` : '## This entry\nChoose what happens.');
+  if (plan.angle) parts.push(`For variety: ${plan.angle}`);
+  parts.push(`Length: about ${j.words} words.`);
+  return messages(system, parts.filter(Boolean).join('\n\n'));
+}
+export function placePrompt(j, entries, seed) {
+  const sorted = sortTimeline(entries, j.order).order.slice(-60);
+  const rules = sorted.map(e => `[${e.id}] ${e.title}: ${short(e.synopsis || e.text, 200)}` +
+    (e.after.length ? ` | after ${e.after.join(', ')}` : '') + (e.before.length ? ` | before ${e.before.join(', ')}` : ''));
+  return messages(
+    'You place a new journal entry on a timeline. Reply with JSON only: {"after":[ids],"before":[ids],"reason":"one short sentence"}. ' +
+    'List only the closest entries that must come before or after it. Use empty lists if the order cannot be told.',
+    `Journal premise: ${j.premise}\n\nExisting entries, roughly in order:\n${rules.join('\n')}\n\nNew entry idea: ${seed}`);
+}
+export function summaryPrompt(entry) {
+  return messages(
+    'You keep compact continuity notes for a fictional journal. Reply with JSON only: {"synopsis":"at most 50 words on what happens","changes":"at most 30 words on people met or lost, moves, and other lasting changes; empty if none"}.',
+    `${entry.title}\n\n${entry.text}`);
+}
+export function themePrompt(j, entry) {
+  return messages(
+    'You suggest reusable themes from a journal entry: characters, objects, clothes, settings, emotions, interactions, habits or rules. ' +
+    'Reply with JSON only: a list of up to 8 short phrases, for example ["playing tennis","a bossy neighbor"].',
+    `Already decided, do not repeat: ${j.themes.map(t => t.name).join(', ') || 'none'}\n\n${entry.title}\n\n${entry.text}`);
+}
+
+// ---------- model replies ----------
+export function parseJson(text) {
+  const start = text.search(/[[{]/);
+  const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+  if (start < 0 || end < start) throw new Error('The model did not return the expected format.');
+  return JSON.parse(text.slice(start, end + 1));
+}
+export function splitEntry(text) {
+  const t = text.trim().replace(/^```\w*\n|\n```$/g, '').trim();
+  const nl = t.indexOf('\n');
+  const first = (nl < 0 ? '' : t.slice(0, nl)).replace(/^#+\s*|\*\*|^title:\s*/gi, '').trim();
+  return first && first.length <= 90 ? { title: first, text: t.slice(nl).trim() } : { title: 'Untitled entry', text: t };
+}
+export function setTheme(j, name, status) {
+  const key = name.trim().toLowerCase();
+  if (!key) return;
+  j.themes = j.themes.filter(t => t.name.toLowerCase() !== key);
+  j.themes.push({ name: name.trim(), status, updated: now() });
+}
+
+// ---------- merge (import from the other device) ----------
+export function merge(local, incoming) {
+  const count = { added: 0, updated: 0, removed: 0 };
+  const deleted = { ...local.deleted };
+  for (const [id, t] of Object.entries(incoming.deleted || {})) if (!(deleted[id] >= t)) deleted[id] = t;
+  const combine = (a, b, mergeBoth) => {
+    const map = new Map(a.map(x => [x.id, x]));
+    for (const x of b) {
+      const mine = map.get(x.id);
+      if (!mine) { map.set(x.id, x); if (!(deleted[x.id] >= x.updated)) count.added++; continue; }
+      if (x.updated > mine.updated) count.updated++;
+      map.set(x.id, mergeBoth(mine, x));
+    }
+    return [...map.values()].filter(x => {
+      const dead = deleted[x.id] >= x.updated;
+      if (dead && a.some(y => y.id === x.id)) count.removed++;
+      return !dead;
+    });
+  };
+  const newer = (a, b) => (b.updated > a.updated ? b : a);
+  const journals = combine(local.journals, incoming.journals, (a, b) => {
+    const themes = new Map();
+    for (const t of [...a.themes, ...b.themes]) {
+      const k = t.name.toLowerCase();
+      if (!themes.has(k) || t.updated > themes.get(k).updated) themes.set(k, t);
+    }
+    const ord = b.orderUpdated > a.orderUpdated ? b : a;
+    return { ...newer(a, b), themes: [...themes.values()], order: ord.order, orderUpdated: ord.orderUpdated };
+  });
+  const ids = new Set(journals.map(j => j.id));
+  const entries = combine(local.entries, incoming.entries, newer).filter(e => ids.has(e.journal));
+  return { state: { journals, entries, deleted }, count };
+}
+
+// ---------- markdown files ----------
+const front = obj => '---\n' + Object.entries(obj).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n') + '\n---\n';
+function readFront(md) {
+  const m = md.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---\n\n?([\s\S]*)$/);
+  if (!m) throw new Error('A file is missing its header block.');
+  const meta = {};
+  for (const line of m[1].split('\n')) {
+    const i = line.indexOf(': ');
+    if (i > 0) meta[line.slice(0, i)] = JSON.parse(line.slice(i + 2));
+  }
+  return { meta, body: m[2] };
+}
+const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'untitled';
+
+export function toFiles(state) {
+  const files = { 'deleted.json': JSON.stringify(state.deleted) };
+  for (const j of state.journals) {
+    const dir = `${slug(j.title)}-${j.id}`;
+    const { premise, ...meta } = j;
+    files[`${dir}/journal.md`] = `${front(meta)}\n${premise}\n`;
+    for (const e of state.entries.filter(x => x.journal === j.id)) {
+      const { text, ...m } = e;
+      files[`${dir}/${slug(e.title)}-${e.id}.md`] = `${front(m)}\n${text}\n`;
+    }
+  }
+  return files;
+}
+export function fromFiles(files) {
+  const state = emptyState();
+  for (const [name, content] of Object.entries(files)) {
+    if (name.endsWith('deleted.json')) state.deleted = JSON.parse(content);
+    else if (name.endsWith('.md')) {
+      const { meta, body } = readFront(content);
+      const text = body.replace(/\n$/, '');
+      if (name.endsWith('journal.md')) state.journals.push({ ...newJournal(), ...meta, premise: text });
+      else if (meta.journal) state.entries.push({ ...newEntry(meta.journal), ...meta, text });
+    }
+  }
+  if (!state.journals.length && !Object.keys(state.deleted).length) throw new Error('No journals found in that file.');
+  return state;
+}
+
+// ---------- zip ----------
+const TABLE = Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+const crc32 = b => { let c = ~0; for (const x of b) c = TABLE[(c ^ x) & 255] ^ (c >>> 8); return (~c) >>> 0; };
+
+export function zip(files) {
+  const enc = new TextEncoder(), parts = [], dir = [];
+  let offset = 0;
+  const rec = (size, fields) => {
+    const b = new Uint8Array(size), v = new DataView(b.buffer);
+    for (const [at, val, len] of fields) len === 2 ? v.setUint16(at, val, true) : v.setUint32(at, val, true);
+    return b;
+  };
+  const DATE = 0x21; // 1980-01-01; real times are kept in the file headers
+  for (const [name, content] of Object.entries(files)) {
+    const n = enc.encode(name), d = enc.encode(content), c = crc32(d);
+    const local = rec(30, [[0, 0x04034b50], [4, 20, 2], [6, 0x800, 2], [12, DATE, 2], [14, c], [18, d.length], [22, d.length], [26, n.length, 2]]);
+    dir.push(rec(46, [[0, 0x02014b50], [4, 20, 2], [6, 20, 2], [8, 0x800, 2], [14, DATE, 2], [16, c], [20, d.length], [24, d.length], [28, n.length, 2], [42, offset]]), n);
+    parts.push(local, n, d);
+    offset += 30 + n.length + d.length;
+  }
+  const size = dir.reduce((s, b) => s + b.length, 0), total = Object.keys(files).length;
+  const end = rec(22, [[0, 0x06054b50], [8, total, 2], [10, total, 2], [12, size], [16, offset]]);
+  const all = [...parts, ...dir, end];
+  const out = new Uint8Array(all.reduce((s, b) => s + b.length, 0));
+  let at = 0;
+  for (const b of all) { out.set(b, at); at += b.length; }
+  return out;
+}
+export async function unzip(bytes) {
+  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let end = bytes.length - 22;
+  while (end >= 0 && v.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('That is not a zip file.');
+  const files = {}, dec = new TextDecoder();
+  let at = v.getUint32(end + 16, true);
+  for (let i = v.getUint16(end + 10, true); i > 0; i--) {
+    const method = v.getUint16(at + 10, true), csize = v.getUint32(at + 20, true);
+    const nlen = v.getUint16(at + 28, true), skip = v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+    const local = v.getUint32(at + 42, true);
+    const name = dec.decode(bytes.subarray(at + 46, at + 46 + nlen));
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    let data = bytes.subarray(start, start + csize);
+    if (method === 8) data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    else if (method !== 0) throw new Error('Unsupported zip compression.');
+    if (!name.endsWith('/')) files[name] = dec.decode(data);
+    at += 46 + nlen + skip;
+  }
+  return files;
+}
